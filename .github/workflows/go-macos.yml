@@ -1,0 +1,49 @@
+# macOS build/test worker, started by the Go workflow coordinator.
+# Kept as a separate workflow so a hosted-runner acquisition cancel
+# does not mark the parent Go run as failure.
+name: Go macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: GitHub-hosted macOS runner label
+        required: true
+        type: string
+        default: macos-latest
+      target_sha:
+        description: Commit SHA to checkout and test
+        required: true
+        type: string
+      nonce:
+        description: Unique id so the parent run can find this dispatch
+        required: true
+        type: string
+
+run-name: "Go macOS ${{ inputs.runner }} ${{ inputs.target_sha }} ${{ inputs.nonce }}"
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+
+      - name: Build
+        shell: bash
+        run: |
+          go mod tidy
+          BUILD_TIME="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+          GIT_BRANCH="${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")}"
+          go build -v -ldflags="-s -w -X 'main.BuildTime=${BUILD_TIME}' -X 'main.GitCommit=${GIT_COMMIT}' -X 'main.GitBranch=${GIT_BRANCH}'" ./...
+
+      - name: Test
+        run: go test -v -count=1 -timeout 30m ./...
