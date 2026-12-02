@@ -63,12 +63,11 @@ classify_run() {
 
 find_run_id() {
   local nonce="$1"
-  local title
-  title="$(gh api "repos/${REPO}/actions/workflows/go-macos.yml/runs?event=workflow_dispatch&per_page=20" \
-    --jq --arg nonce "${nonce}" '
-      [.workflow_runs[] | select(.display_title | contains($nonce)) | .id] | first // empty
-    ' 2>/dev/null || true)"
-  echo "${title}"
+  gh api "repos/${REPO}/actions/workflows/go-macos.yml/runs?event=workflow_dispatch&per_page=20"     | jq -r --arg nonce "${nonce}"       '[.workflow_runs[] | select((.display_title // .name // "") | contains($nonce)) | .id] | first // empty'
+}
+
+run_id_from_dispatch_output() {
+  printf '%s\n' "$1" | sed -n 's#.*github.com/.*/actions/runs/\([0-9][0-9]*\).*#\1#p' | tail -n 1
 }
 
 wait_until_complete() {
@@ -94,16 +93,25 @@ dispatch_and_classify() {
   echo "Dispatching Go macOS runner=${runner} sha=${SHA} nonce=${nonce}"
   echo "============================================================"
 
-  gh workflow run go-macos.yml --repo "${REPO}" --ref "${REF}" \
-    -f "runner=${runner}" -f "target_sha=${SHA}" -f "nonce=${nonce}"
+  local dispatch_out
+  dispatch_out="$(gh workflow run go-macos.yml --repo "${REPO}" --ref "${REF}"     -f "runner=${runner}" -f "target_sha=${SHA}" -f "nonce=${nonce}" 2>&1)" || {
+    printf '%s\n' "${dispatch_out}"
+    echo "::error::Failed to dispatch the Go macOS workflow."
+    printf '%s\n' "dispatch_error" > /tmp/macos-ci-result.txt
+    return 0
+  }
+  printf '%s\n' "${dispatch_out}"
+  run_id="$(run_id_from_dispatch_output "${dispatch_out}")"
 
-  for i in $(seq 1 45); do
-    run_id="$(find_run_id "${nonce}")"
-    if [[ -n "${run_id}" ]]; then
-      break
-    fi
-    sleep 2
-  done
+  if [[ -z "${run_id}" ]]; then
+    for i in $(seq 1 45); do
+      run_id="$(find_run_id "${nonce}")"
+      if [[ -n "${run_id}" ]]; then
+        break
+      fi
+      sleep 2
+    done
+  fi
 
   if [[ -z "${run_id}" ]]; then
     echo "::error::Could not find the dispatched Go macOS run (nonce=${nonce})."
