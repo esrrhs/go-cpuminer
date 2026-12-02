@@ -1,5 +1,7 @@
 # go-cpuminer
 
+> **Disclaimer.** This project is intended only for educational research, CPU benchmarking, and authorized self-owned hardware testing. Do not deploy it on systems you do not own or lack explicit authorization to operate, or use it in violation of local laws or regulations. The authors accept no liability for misuse.
+
 [<img src="https://img.shields.io/github/license/esrrhs/go-cpuminer">](https://github.com/esrrhs/go-cpuminer)
 [<img src="https://img.shields.io/github/languages/top/esrrhs/go-cpuminer">](https://github.com/esrrhs/go-cpuminer)
 [<img src="https://img.shields.io/github/v/release/esrrhs/go-cpuminer">](https://github.com/esrrhs/go-cpuminer/releases)
