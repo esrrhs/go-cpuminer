@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/esrrhs/gohome/crypto"
+	"github.com/esrrhs/go-cpuminer/hash"
 )
 
 func supportedAlgoNames() []string {
@@ -23,9 +23,9 @@ func supportedAlgoNames() []string {
 
 func TestSupportedAlgosMatchCrypto(t *testing.T) {
 	got := supportedAlgoNames()
-	want := crypto.Algo()
+	want := hash.Algo()
 	if len(got) != len(want) {
-		t.Fatalf("supported algo count = %d, crypto.Algo() = %d\ngot  %v\nwant %v", len(got), len(want), got, want)
+		t.Fatalf("supported algo count = %d, hash.Algo() = %d\ngot  %v\nwant %v", len(got), len(want), got, want)
 	}
 	wantSet := make(map[string]bool, len(want))
 	for _, name := range want {
@@ -33,7 +33,7 @@ func TestSupportedAlgosMatchCrypto(t *testing.T) {
 	}
 	for _, name := range got {
 		if !wantSet[name] {
-			t.Errorf("supported algo %q is missing from crypto.Algo()", name)
+			t.Errorf("supported algo %q is missing from hash.Algo()", name)
 		}
 	}
 }
@@ -135,7 +135,7 @@ func TestUnsupportedAlgosHaveNoHashName(t *testing.T) {
 }
 
 func TestNewBenchmarkAllAlgos(t *testing.T) {
-	for _, name := range crypto.Algo() {
+	for _, name := range hash.Algo() {
 		al := NewAlgorithm(name)
 		if al.id == INVALID {
 			t.Errorf("%s did not parse", name)

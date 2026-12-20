@@ -1,6 +1,10 @@
 package main
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/esrrhs/go-cpuminer/hash"
+)
 
 const (
 	INVALID       = iota
@@ -175,7 +179,7 @@ func (a *Algorithm) shortName() string {
 	return "invalid"
 }
 
-func (a *Algorithm) supportAlgoName() string {
+func (a *Algorithm) hashName() string {
 	switch a.id {
 	case CN_0:
 		return "cn/0"
@@ -213,8 +217,37 @@ func (a *Algorithm) supportAlgoName() string {
 		return "cn-pico"
 	case CN_PICO_TLO:
 		return "cn-pico/tlo"
+	case CN_CCX:
+		return "cn/ccx"
+	case RX_0:
+		return "rx/0"
+	case RX_WOW:
+		return "rx/wow"
+	case RX_ARQ:
+		return "rx/arq"
+	case RX_SFX:
+		return "rx/sfx"
+	case RX_KEVA:
+		return "rx/keva"
+	case AR2_CHUKWA:
+		return "argon2/chukwa"
+	case AR2_CHUKWA_V2:
+		return "argon2/chukwav2"
+	case AR2_WRKZ:
+		return "argon2/wrkz"
+	case ASTROBWT_DERO:
+		return "astrobwt"
+	case KAWPOW_RVN:
+		return "kawpow/rvn"
 	default:
-		break
+		return ""
 	}
-	return ""
+}
+
+func (a *Algorithm) supportAlgoName() string {
+	name := a.hashName()
+	if name == "" || !hash.Supported(name) {
+		return ""
+	}
+	return name
 }

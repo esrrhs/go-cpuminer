@@ -30,6 +30,8 @@ func main() {
 	password := flag.String("pass", "x", "password")
 	server := flag.String("server", "pool.hashvault.pro:80", "pool server addr")
 	thread := flag.Int("thread", 1, "thread num")
+	tlsOn := flag.Bool("tls", false, "connect to the pool with TLS")
+	tlsSkipVerify := flag.Bool("tls-skip-verify", false, "skip TLS certificate verification")
 
 	nolog := flag.Int("nolog", 0, "write log file")
 	noprint := flag.Int("noprint", 0, "print stdout")
@@ -106,7 +108,7 @@ func main() {
 		}
 		r = t
 	} else if *ty == "miner" {
-		m, err := NewMiner(*server, *algo, *username, *password, *thread)
+		m, err := NewMiner(*server, *algo, *username, *password, *thread, *tlsOn, *tlsSkipVerify)
 		if err != nil {
 			loggo.Error("Error initializing miner: %v", err)
 			return

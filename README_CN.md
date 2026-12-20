@@ -15,7 +15,8 @@
 
 - 纯 Go 实现，可编译到 Go 支持的任意平台
 - 算法：`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
-- 支持 Stratum 2.0 协议
+- 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS
+- 矿池下发尚未实现的算法时直接拒绝任务，不会用错误哈希去提交
 
 ## 编译
 
@@ -40,6 +41,8 @@ go build
 | `-user` | | 钱包 / 用户名 |
 | `-pass` | `x` | 密码 |
 | `-thread` | `1` | 工作线程数 |
+| `-tls` | `false` | 使用 TLS 连接；`stratum+ssl://` 也会启用 TLS |
+| `-tls-skip-verify` | `false` | 跳过 TLS 证书校验；HashVault `:443` 这类自签证书矿池需要打开 |
 | `-nolog` | `0` | `>0` 时不写日志文件 |
 | `-noprint` | `0` | `>0` 时不输出到 stdout |
 | `-loglevel` | `info` | 日志级别 |

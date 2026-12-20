@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/esrrhs/gohome/crypto"
+	"github.com/esrrhs/go-cpuminer/hash"
 )
 
 func benchName(algo string, threads int) string {
@@ -28,11 +28,11 @@ func BenchmarkSum(b *testing.B) {
 	for _, name := range supportedAlgoNames() {
 		name := name
 		b.Run(name, func(b *testing.B) {
-			cy := crypto.NewCrypto("")
+			cy := hash.New()
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				cy.Sum(input, name, 0)
+				cy.Sum(input, name, 0, nil)
 			}
 		})
 	}
@@ -56,9 +56,9 @@ func BenchmarkSumParallel(b *testing.B) {
 				b.ResetTimer()
 				for t := 0; t < threads; t++ {
 					go func() {
-						cy := crypto.NewCrypto("")
+						cy := hash.New()
 						for i := 0; i < per; i++ {
-							cy.Sum(input, name, 0)
+							cy.Sum(input, name, 0, nil)
 						}
 						done <- struct{}{}
 					}()

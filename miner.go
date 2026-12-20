@@ -2,10 +2,11 @@ package main
 
 import (
 	"github.com/esrrhs/gohome/common"
-	"github.com/esrrhs/gohome/crypto"
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/pkg/errors"
 	"time"
+
+	"github.com/esrrhs/go-cpuminer/hash"
 )
 
 type Miner struct {
@@ -23,7 +24,7 @@ type Miner struct {
 	stat *Stat
 }
 
-func NewMiner(server string, algo string, usrname string, password string, thread int) (*Miner, error) {
+func NewMiner(server string, algo string, usrname string, password string, thread int, tlsOn bool, tlsSkipVerify bool) (*Miner, error) {
 	m := &Miner{}
 
 	var al *Algorithm
@@ -35,7 +36,7 @@ func NewMiner(server string, algo string, usrname string, password string, threa
 		if al.supportAlgoName() == "" {
 			return nil, errors.New("Unable to support algo " + algo)
 		}
-		if !crypto.TestSum(al.supportAlgoName()) {
+		if !hash.Test(al.supportAlgoName()) {
 			return nil, errors.New("test algo fail " + algo)
 		}
 	}
@@ -44,7 +45,7 @@ func NewMiner(server string, algo string, usrname string, password string, threa
 	m.result = make(chan *JobResult, 1024)
 	m.stat = &Stat{}
 
-	p, err := NewStratum(server, al, usrname, password, m.jobs, m.stat)
+	p, err := NewStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify)
 	if err != nil {
 		return nil, err
 	}

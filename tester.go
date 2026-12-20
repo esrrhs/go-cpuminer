@@ -4,8 +4,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"github.com/esrrhs/gohome/crypto"
 	"github.com/esrrhs/gohome/loggo"
+
+	"github.com/esrrhs/go-cpuminer/hash"
 	"sync/atomic"
 	"time"
 )
@@ -32,7 +33,7 @@ func NewTester(alname string) (*Tester, error) {
 	if al.supportAlgoName() == "" {
 		return nil, errors.New("Tester support algo fail " + alname)
 	}
-	if !crypto.TestSum(al.supportAlgoName()) {
+	if !hash.Test(al.supportAlgoName()) {
 		return nil, errors.New("Tester test algo fail " + al.supportAlgoName())
 	}
 	t.algo = al
@@ -61,7 +62,7 @@ func (t *Tester) Run() {
 	done := 0
 	n := uint32(0)
 
-	cy := crypto.NewCrypto("")
+	cy := hash.New()
 
 	start := time.Now()
 
@@ -70,17 +71,20 @@ func (t *Tester) Run() {
 		currentJobNonces := wj.nonce0()
 
 		algo := job.algorithm.supportAlgoName()
-		hash := cy.Sum(wj.blob()[0:job.size], algo, job.height)
+		sum := cy.Sum(wj.blob()[0:job.size], algo, job.height, job.seed)
 
 		if !wj.nextRound(kReserveCount, 1) {
 			break
 		}
 
-		value := binary.LittleEndian.Uint64(hash[24:])
+		if len(sum) < 32 {
+			continue
+		}
+		value := binary.LittleEndian.Uint64(sum[24:])
 		if value < job.target {
 			loggo.Warn("Tester find hash Algo=%v Nonce=%v Blob=%v Hash=%v Value=%v Target=%v",
 				t.algo.supportAlgoName(), currentJobNonces, hex.EncodeToString(wj.blob()[0:job.size]),
-				hex.EncodeToString(hash), value, job.target)
+				hex.EncodeToString(sum), value, job.target)
 			done++
 		}
 

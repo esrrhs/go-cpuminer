@@ -2,8 +2,9 @@ package main
 
 import (
 	"encoding/binary"
-	"github.com/esrrhs/gohome/crypto"
 	"github.com/esrrhs/gohome/loggo"
+
+	"github.com/esrrhs/go-cpuminer/hash"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,7 +30,7 @@ func NewWorker(result chan *JobResult, stat *Stat) *Worker {
 
 func (w *Worker) start() {
 
-	cy := crypto.NewCrypto("")
+	cy := hash.New()
 
 	for {
 		if w.wj == nil {
@@ -42,15 +43,18 @@ func (w *Worker) start() {
 			currentJobNonces := w.wj.nonce0()
 
 			algo := job.algorithm.supportAlgoName()
-			hash := cy.Sum(w.wj.blob()[0:job.size], algo, job.height)
+			sum := cy.Sum(w.wj.blob()[0:job.size], algo, job.height, job.seed)
 
 			if !w.nextRound() {
 				break
 			}
+			if len(sum) < 32 {
+				continue
+			}
 
-			value := binary.LittleEndian.Uint64(hash[24:])
+			value := binary.LittleEndian.Uint64(sum[24:])
 			if value < job.target {
-				w.submit(job, currentJobNonces, hash)
+				w.submit(job, currentJobNonces, sum)
 			}
 
 			atomic.AddUint32(&w.stat.hash, 1)

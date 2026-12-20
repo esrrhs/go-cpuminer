@@ -6,7 +6,8 @@ import (
 )
 
 const (
-	kMaxBlobSize = 408
+	// kMaxBlobSize leaves room for CryptoNote, RandomX, KawPow, and Verus-sized jobs.
+	kMaxBlobSize = 4096
 	kMaxSeedSize = 32
 )
 
@@ -24,6 +25,7 @@ type Job struct {
 	height     uint64
 	target     uint64
 	blob       [kMaxBlobSize]byte
+	noncePos   int
 }
 
 func (j *Job) setBlob(blob string) bool {
@@ -94,7 +96,10 @@ func (j *Job) setSeedHash(hash string) bool {
 }
 
 func (j *Job) nonceOffset() int {
-	if j.algorithm.family() == KAWPOW {
+	if j.noncePos > 0 {
+		return j.noncePos
+	}
+	if j.algorithm != nil && j.algorithm.family() == KAWPOW {
 		return 32
 	}
 	return 39

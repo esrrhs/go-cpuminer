@@ -2,15 +2,17 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
-	"github.com/esrrhs/gohome/common"
-	"github.com/esrrhs/gohome/loggo"
 	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/esrrhs/gohome/common"
+	"github.com/esrrhs/gohome/loggo"
 )
 
 type Stratum struct {
@@ -28,16 +30,18 @@ type Stratum struct {
 	ext_connect   bool
 	ext_keepalive bool
 
-	conn   net.Conn
-	reader *bufio.Reader
-	jobs   chan *Job
-	lock   sync.Mutex
+	conn          net.Conn
+	reader        *bufio.Reader
+	jobs          chan *Job
+	lock          sync.Mutex
+	tlsOn         bool
+	tlsSkipVerify bool
 
 	submits sync.Map
 	stat    *Stat
 }
 
-func NewStratum(pool string, alg *Algorithm, user string, pass string, jobs chan *Job, stat *Stat) (*Stratum, error) {
+func NewStratum(pool string, alg *Algorithm, user string, pass string, jobs chan *Job, stat *Stat, tlsOn bool, tlsSkipVerify bool) (*Stratum, error) {
 	var s Stratum
 	s.user = user
 	s.pass = pass
@@ -46,11 +50,13 @@ func NewStratum(pool string, alg *Algorithm, user string, pass string, jobs chan
 	s.jobs = jobs
 	s.stat = stat
 	s.sequence = 1
+	s.tlsOn = tlsOn
+	s.tlsSkipVerify = tlsSkipVerify
 
 	err := s.Reconnect()
 	if err != nil {
 		loggo.Error("Stratum New fail %v %v", s.pool, err)
-		return nil, nil
+		return nil, err
 	}
 
 	go s.listen()
@@ -68,9 +74,27 @@ func (s *Stratum) Reconnect() error {
 		s.conn.Close()
 	}
 
-	conn, err := net.Dial("tcp", s.pool)
+	addr, err := parsePoolAddr(s.pool, s.tlsOn)
 	if err != nil {
-		loggo.Error("Stratum Dial fail %v %v", s.pool, err)
+		loggo.Error("Stratum address fail %v %v", s.pool, err)
+		return err
+	}
+
+	var conn net.Conn
+	if addr.tls {
+		if s.tlsSkipVerify {
+			loggo.Warn("Stratum TLS certificate verification disabled for %v", addr.hostPort)
+		}
+		conn, err = tls.Dial("tcp", addr.hostPort, &tls.Config{
+			ServerName:         addr.host,
+			InsecureSkipVerify: s.tlsSkipVerify,
+			MinVersion:         tls.VersionTLS12,
+		})
+	} else {
+		conn, err = net.Dial("tcp", addr.hostPort)
+	}
+	if err != nil {
+		loggo.Error("Stratum Dial fail %v %v", addr.hostPort, err)
 		return err
 	}
 	s.conn = conn
@@ -241,15 +265,25 @@ func (s *Stratum) parseJob(job *JobReplyData) bool {
 
 	if job.Algo != "" {
 		j.algorithm = NewAlgorithm(job.Algo)
-		if j.algorithm == nil {
+		if j.algorithm.id == INVALID {
 			loggo.Error("Stratum parseJob fail Algorithm %v", job.Algo)
 			return false
 		}
-	} else {
-		if j.algorithm == nil {
-			loggo.Error("Stratum no default Algorithm")
+	} else if j.algorithm == nil || j.algorithm.id == INVALID {
+		loggo.Error("Stratum no default Algorithm")
+		return false
+	}
+
+	if j.algorithm.family() == RANDOM_X {
+		if !j.setSeedHash(job.SeedHash) {
+			loggo.Error("Stratum parseJob fail SeedHash %v algo %v", job.SeedHash, j.algorithm.name())
 			return false
 		}
+	}
+
+	if j.algorithm.supportAlgoName() == "" {
+		loggo.Error("Stratum parseJob unsupported algo %v", j.algorithm.hashName())
+		return false
 	}
 
 	if !j.setBlob(job.Blob) {
@@ -263,13 +297,6 @@ func (s *Stratum) parseJob(job *JobReplyData) bool {
 	}
 
 	j.height = job.Height
-
-	if j.algorithm.family() == RANDOM_X {
-		if !j.setSeedHash(job.SeedHash) {
-			loggo.Error("Stratum parseJob fail SeedHash %v", job.SeedHash)
-			return false
-		}
-	}
 
 	s.jobs <- j
 	atomic.AddUint32(&s.stat.job, 1)

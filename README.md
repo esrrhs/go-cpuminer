@@ -17,7 +17,8 @@ CPU miner written in pure Go.
 
 - Pure Go, builds on any platform Go supports
 - Algorithms: `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`
-- Stratum 2.0
+- Stratum 2.0 over plain TCP or TLS
+- Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
 ## Build
 
@@ -42,6 +43,8 @@ Cross-compile all platforms and zip artifacts:
 | `-user` | | wallet / username |
 | `-pass` | `x` | password |
 | `-thread` | `1` | worker threads |
+| `-tls` | `false` | connect with TLS; `stratum+ssl://` also enables TLS |
+| `-tls-skip-verify` | `false` | skip TLS certificate verification; needed for self-signed pools such as HashVault `:443` |
 | `-nolog` | `0` | `>0` disables log file |
 | `-noprint` | `0` | `>0` disables stdout |
 | `-loglevel` | `info` | log level |
