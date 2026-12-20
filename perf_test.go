@@ -30,6 +30,8 @@ func BenchmarkSum(b *testing.B) {
 		name := name
 		b.Run(name, func(b *testing.B) {
 			cy := hash.New()
+			// 先预热一次，把 RandomX dataset 等一次性初始化排除在计时之外。
+			cy.Sum(input, name, 0, hash.TestKey)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {

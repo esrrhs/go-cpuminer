@@ -160,6 +160,43 @@ docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpumin
 
 go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手写汇编。差距最大的是 `cn/r`。
 
+### 全部算法单线程实测
+
+下表是 2026-12-20 在同一个 i7-6700K 上按“每个算法单独起进程、预热一次后取 8 秒窗口的最后三次采样均值”得到的，解法见 `-type benchmark -algo <算法名>`。同一台机器上跨次运行会因频率与后台负载相差 ±30%，所以只用于判断数量级与相对快慢，不要当成精确基准。
+
+| 算法 | H/s | 算法 | H/s |
+| --- | ---: | --- | ---: |
+| `rx/0` | 171.7 | `cn-pico` | 222.9 |
+| `rx/wow` | 178.2 | `cn-pico/tlo` | 214.5 |
+| `rx/arq` | 1131.7 | `cn/ccx` | 13.1 |
+| `rx/sfx` | 193.9 | `cn/gpu` | 0.25 |
+| `rx/keva` | 221.6 | `cn/upx2` | 321.7 |
+| `argon2/chukwa` | 531.3 | `cn/gr-dark` | 67.2 |
+| `argon2/chukwav2` | 206.5 | `cn/gr-dark-lite` | 73.0 |
+| `argon2/wrkz` | 731.6 | `cn/gr-fast` | 16.9 |
+| `astrobwt` | 72.3 | `cn/gr-lite` | 28.0 |
+| `gr` | 36.4 | `cn/gr-turtle` | 157.2 |
+| `kawpow/rvn` | 48.4 | `cn/gr-turtle-lite` | 163.6 |
+| `verushash` | 6011.4 | `yespower` | 24.9 |
+| `cn/0` | 15.8 | `yespower-cryply` | 19.6 |
+| `cn/1` | 15.9 | `yespower-jagar` | 11.9 |
+| `cn/2` | 15.0 | `yespower-wavi` | 10.3 |
+| `cn/r` | 2.9 | `yespower-bsty` | 75.0 |
+| `cn/fast` | 30.9 | `yespower-sugar` | 26.0 |
+| `cn/half` | 27.6 | `yespower-tide` | 91.4 |
+| `cn/xao` | 9.1 | `yespower-r16` | 24.0 |
+| `cn/rto` | 16.6 | `yescrypt` | 65.6 |
+| `cn/rwz` | 21.6 | `yescryptr8` | 76.3 |
+| `cn/zls` | 20.5 | `yescryptr16` | 17.6 |
+| `cn/double` | 7.6 | `yescryptr32` | 9.9 |
+| `cn-lite/0` | 47.5 | | |
+| `cn-lite/1` | 47.8 | | |
+| `cn-heavy/0` | 9.5 | | |
+| `cn-heavy/tube` | 9.4 | | |
+| `cn-heavy/xhv` | 10.2 | | |
+
+`verushash` 在把 Haraka 的 AES 轮换成 T 表之后从约 2730 H/s 提升到 6000 H/s 以上；`yescryptr16` 这一类内存困难的算法受标量吞吐限制，`pwxform` 占了七成以上时间，再往上需要 SIMD。
+
 ## 参考
 
 - https://github.com/sammy007/monero-stratum

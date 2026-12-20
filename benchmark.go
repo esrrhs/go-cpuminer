@@ -55,11 +55,13 @@ func (b *Benchmark) Run() {
 		input[i] = byte(i)
 	}
 
-	cy := hash.New()
-
 	for !b.exit {
 		for _, al := range b.algos {
 			name := al.supportAlgoName()
+			// A fresh Hasher per algorithm drops the previous one's caches, so
+			// running every algorithm in one process does not accumulate five
+			// RandomX datasets in memory.
+			cy := hash.New()
 			// Warm up once outside the timer: RandomX allocates its dataset on
 			// the first call, which would otherwise dominate the measurement.
 			cy.Sum(input, name, 0, hash.TestKey)

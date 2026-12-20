@@ -457,6 +457,10 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 
 20 KH/s 的复核结论：`yescryptr16` 每次哈希扫两遍 8 MiB 的 v 表，约 24 MB 流量，20 KH/s 需要 480 TB/s 带宽；即使全部命中缓存也不成立。按每哈希约 1890 万次 64 位乘法估算，同机标量实现的上界是几十 H/s 量级，与实测 23.6 H/s 相符，原记录数字作废。
 
+基准结果的采集方式：每个算法单独起进程，预热一次，取 8 秒窗口最后三次采样的均值。`-type benchmark -algo all` 现在也为每个算法新建 `Hasher`，否则五个 RandomX 变体的 dataset（每个约 2 GB）会同时留在内存里，把后面的算法拖慢三成以上——这是第一次全量跑分里 `verushash` 只有 4403 H/s、而单进程能到 7200 H/s 的原因。
+
+全部 51 个算法的单线程数值已写进 README 与 README_CN 的性能表。当前值（H/s）：`verushash` 6011、`rx/arq` 1132、`argon2/wrkz` 732、`argon2/chukwa` 531、`cn/upx2` 322、`cn-pico` 223、`rx/keva` 222、`cn-pico/tlo` 215、`rx/sfx` 194、`rx/wow` 178、`rx/0` 172、`cn/gr-turtle-lite` 164、`cn/gr-turtle` 157、`yespower-tide` 91、`yescryptr8` 76、`yespower-bsty` 75、`astrobwt` 72、`kawpow/rvn` 48、`gr` 36、`yescryptr16` 18、`cn/r` 2.9、`cn/gpu` 0.25。
+
 ## 阶段 11：稳定性与验收补齐
 
 要做的事：
@@ -546,3 +550,4 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 7 VerusHash | 完成 | 2026-12-20：`hash/haraka.go`、`hash/verushash.go` 纯 Go 实现 Haraka v2 与 VerusHash 2.2（含 CLHash sv2_2 八个分支），4 条硬件内建参考向量通过（4/32/80/160 字节输入）；参考实现自带的 portable `_emu` 版本在 gcc -O2 下 `_mm_mulhrs_epi16_emu` 返回 0，不能作为向量，因此改用 AES-NI/PCLMUL/SSE4.1 路径并逐轮比对 CLHash 循环。新增 `-protocol verus`，字段按活池 `pool.verus.io:9999` 实测：subscribe 回 `[null, extranonce1]`，notify 为 `[job_id, version, prevhash, merkleroot, saplingroot, ntime, bits, clean, extra]`，头部 140 字节（nonce 32 字节，计数器在偏移 112），`mining.set_target` 直传 32 字节 target，提交 `[user, job_id, ntime, extranonce2, extra]`。假矿池测试覆盖 9 字段与 8 字段两种任务；活池可连续取任务并分发，share 接受因 2^26 难度未验证。 |
 | 8 yespower / yescrypt | 完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty` 与 `yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`，向量全部通过。Sugarchain 活池完成登录与 share 难度校验；Fennec 活池 `fnnc.pool-pay.com:4100` 上 yescryptr16 的 share 收到 `result:true`。期间修正了 Bitcoin Stratum 的 prevhash 字节序与 yescrypt/yespower 的 65536 难度系数。 |
 | 9 KawPow | 完成 | 2026-12-20：`hash/kawpow.go` 纯 Go 移植 KPHash/KPCache 与 libethash 的 cache、DAG item4，四组参考向量（epoch 0 与 epoch 1）通过。参考程序最初越界写坏堆，输出随机，导致调试多花一轮；修好后与 Go 逐位一致。协议按 `rvn.2miners.com:6060` 实测实现：notify 取 `[job_id, header_hash, seed_hash, target, clean, height]`，支持 `mining.set_target` 的 32 字节 target，submit 发送 `[user, job_id, nonce, mix_hash]`，worker 因此改为 8 字节 nonce 并回传 mix hash。假矿池测试与真实池登录（高度 4676600/4676601）均通过，单线程约 70 H/s，文档标注为正确性实现。 |
+| 10 性能优化 | 进行中 | 2026-12-20：修掉基准方法的两处缺陷（输入 76→80 字节，否则 `gr` 静默返回 nil、测出 2636 万 H/s；计时前预热，否则 RandomX 约 50 秒的 dataset 初始化被算进 8 秒窗口，`rx/*` 测出 0.02 H/s）。Haraka 的 AES 轮换成 T 表，`verushash` 从 2732 提升到 6011 H/s（单独进程约 7200）。`pwxform` 改成固定长度切片消掉边界检查，`yescryptr16` 从 52.7 ms 降到 42.4 ms/哈希。51 个算法的单线程数值已进 README 性能表。剩余：yescrypt 的 2 倍目标需要 SIMD，标量已到顶。 |
