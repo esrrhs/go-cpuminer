@@ -42,3 +42,18 @@ func TestJobReplyUnmarshal(t *testing.T) {
 		t.Fatalf("job = %+v", rsp.Result.Job)
 	}
 }
+
+func TestJobReplyUnmarshalStringResult(t *testing.T) {
+	for _, raw := range []string{
+		`{"id":2,"jsonrpc":"2.0","error":null,"result":"KEEPALIVED"}`,
+		`{"id":3,"jsonrpc":"2.0","error":null,"result":"OK"}`,
+	} {
+		var rsp JSONRpcRsp
+		if err := json.Unmarshal([]byte(raw), &rsp); err != nil {
+			t.Fatalf("unmarshal %s: %v", raw, err)
+		}
+		if rsp.Result == nil || rsp.Result.Id != "" {
+			t.Fatalf("%s result = %+v", raw, rsp.Result)
+		}
+	}
+}

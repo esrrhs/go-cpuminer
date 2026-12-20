@@ -3,9 +3,10 @@ package main
 import (
 	"time"
 
-	"github.com/esrrhs/gohome/crypto"
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/pkg/errors"
+
+	"github.com/esrrhs/go-cpuminer/hash"
 )
 
 type Benchmark struct {
@@ -17,7 +18,7 @@ type Benchmark struct {
 func NewBenchmark(algo string) (*Benchmark, error) {
 	var algos []string
 	if algo == "all" {
-		algos = crypto.Algo()
+		algos = hash.Algo()
 	} else {
 		algos = append(algos, algo)
 	}
@@ -32,7 +33,7 @@ func NewBenchmark(algo string) (*Benchmark, error) {
 		if al.supportAlgoName() == "" {
 			return nil, errors.New("Benchmark support algo fail " + alname)
 		}
-		if !crypto.TestSum(al.supportAlgoName()) {
+		if !hash.Test(al.supportAlgoName()) {
 			return nil, errors.New("Benchmark test algo fail " + al.supportAlgoName())
 		}
 		b.algos = append(b.algos, al)
@@ -51,7 +52,7 @@ func (b *Benchmark) Run() {
 		input[i] = byte(i)
 	}
 
-	cy := crypto.NewCrypto("")
+	cy := hash.New()
 
 	for !b.exit {
 		for _, al := range b.algos {
@@ -59,7 +60,7 @@ func (b *Benchmark) Run() {
 			start := time.Now()
 			n := 0
 			for !b.exit {
-				cy.Sum(input, name, 0)
+				cy.Sum(input, name, 0, hash.TestKey)
 				n++
 				if time.Since(start) >= 8*time.Second {
 					break

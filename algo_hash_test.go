@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/esrrhs/gohome/crypto"
+	"github.com/esrrhs/go-cpuminer/hash"
 )
 
 func TestAllSupportedAlgosHashVectors(t *testing.T) {
@@ -13,7 +13,7 @@ func TestAllSupportedAlgosHashVectors(t *testing.T) {
 	}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
-			if !crypto.TestSum(name) {
+			if !hash.Test(name) {
 				t.Fatalf("hash vectors failed for %s", name)
 			}
 		})

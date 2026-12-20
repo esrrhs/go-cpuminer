@@ -51,6 +51,28 @@ type JobReply struct {
 	Status     string        `json:"status"`
 }
 
+// UnmarshalJSON ignores non-object results. Pools such as SupportXMR answer
+// keepalive and submit requests with a bare string ("KEEPALIVED", "OK"), which
+// must not be treated as a protocol error.
+func (j *JobReply) UnmarshalJSON(data []byte) error {
+	for _, c := range data {
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			continue
+		}
+		if c != '{' {
+			return nil
+		}
+		break
+	}
+	type jobReply JobReply
+	var plain jobReply
+	if err := json.Unmarshal(data, &plain); err != nil {
+		return err
+	}
+	*j = JobReply(plain)
+	return nil
+}
+
 type JobReplyData struct {
 	Blob     string `json:"blob"`
 	JobId    string `json:"job_id"`

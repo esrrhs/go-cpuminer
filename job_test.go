@@ -70,6 +70,13 @@ func TestJobSetSeedHash(t *testing.T) {
 	}
 }
 
+func TestJobNonceOverride(t *testing.T) {
+	job := &Job{algorithm: NewAlgorithm("cn/0"), noncePos: 73}
+	if job.nonceOffset() != 73 {
+		t.Fatalf("nonceOffset = %d, want 73", job.nonceOffset())
+	}
+}
+
 func TestJobKawpowNonceLayout(t *testing.T) {
 	job := &Job{algorithm: NewAlgorithm("kawpow")}
 	if job.algorithm.family() != KAWPOW {

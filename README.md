@@ -1,4 +1,4 @@
-# go-cpuminer
+﻿# go-cpuminer
 
 > **Disclaimer.** This project is intended only for educational research, CPU benchmarking, and authorized self-owned hardware testing. Do not deploy it on systems you do not own or lack explicit authorization to operate, or use it in violation of local laws or regulations. The authors accept no liability for misuse.
 
@@ -16,8 +16,11 @@ CPU miner written in pure Go.
 ## Features
 
 - Pure Go, builds on any platform Go supports
-- Algorithms: `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`
-- Stratum 2.0
+- Algorithms: `rx/0` (RandomX), `rx/wow` (RandomWOW), `rx/arq` (RandomARQ), `rx/sfx` (RandomSFX), `rx/keva` (RandomKEVA), `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`, `cn/ccx`, `cn/gpu`, `cn/upx2`, `argon2/chukwa`, `argon2/chukwav2`, `argon2/wrkz`, `astrobwt`, `yespower`, `yespower-cryply`, `yespower-jagar`, `yespower-wavi`, `yespower-bsty`, `yespower-sugar`, `yespower-tide`, `yespower-r16`, `yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`, `gr`, `kawpow/rvn`, `verushash`
+- Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
+- Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, `verushash`, the yescrypt variants and the yespower family; Verus pools (`-protocol verus`) use the same calls with the extra sapling root and solution header fields
+- RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
+- Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
 ## Build
 
@@ -37,11 +40,15 @@ Cross-compile all platforms and zip artifacts:
 | --- | --- | --- |
 | `-v`, `-version` | | print version, git commit, branch, and build time |
 | `-type` | `miner` | `miner` / `benchmark` / `test` |
-| `-algo` | `cn-heavy/xhv` | algorithm name |
-| `-server` | `pool.hashvault.pro:80` | pool address |
-| `-user` | | wallet / username |
+| `-algo` | `rx/0` | algorithm name |
+| `-server` | `pool.supportxmr.com:3333` | pool address |
+| `-user` | | wallet / username; required in miner mode |
 | `-pass` | `x` | password |
 | `-thread` | `1` | worker threads |
+| `-protocol` | `auto` | pool protocol: `auto`/`cryptonote`/`bitcoin`/`verus` |
+| `-tls` | `false` | connect with TLS; `stratum+ssl://` also enables TLS |
+| `-tls-skip-verify` | `false` | skip TLS certificate verification; needed for self-signed pools such as HashVault `:443` |
+| `-rx-light` | `false` | RandomX light mode: no dataset, much slower |
 | `-nolog` | `0` | `>0` disables log file |
 | `-noprint` | `0` | `>0` disables stdout |
 | `-loglevel` | `info` | log level |
@@ -49,35 +56,88 @@ Cross-compile all platforms and zip artifacts:
 | `-cpuprofile` | | CPU profile file |
 | `-memprofile` | | heap profile file |
 
-### Hashvault Haven
+### Monero (RandomX)
 
 ```
-./go-cpuminer -server pool.hashvault.pro:80 -user hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG -pass x -algo cn-heavy/xhv
+./go-cpuminer -server pool.supportxmr.com:3333 -user <your-monero-wallet> -pass x -algo rx/0
 ```
 
-### Herominers Haven
+The first job builds the RandomX dataset, which takes a while and uses about 2 GiB of memory. If the dataset cannot be allocated the miner falls back to light mode and says so in the log. To force light mode:
 
 ```
-./go-cpuminer -server hk.haven.herominers.com:10450 -user hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG -pass x -algo cn-heavy/xhv
+./go-cpuminer -server pool.supportxmr.com:3333 -user <your-monero-wallet> -pass x -algo rx/0 -rx-light
 ```
+
+HashVault on `:443` uses a self-signed certificate:
+
+```
+./go-cpuminer -server pool.hashvault.pro:443 -user <your-monero-wallet> -pass x -algo rx/0 -tls -tls-skip-verify
+```
+
+### CryptoNight (Haven)
+
+```
+./go-cpuminer -server blo.pool-pay.com:3393 -user <your-haven-wallet> -pass x -algo cn-heavy/xhv
+```
+
+### Ravencoin (KawPow)
+
+```
+./go-cpuminer -server rvn.2miners.com:6060 -user <your-ravencoin-wallet> -pass x -algo kawpow/rvn -protocol bitcoin
+```
+
+KawPow exists here to validate the algorithm, not to mine on a CPU: one thread produces roughly 70 H/s, against GPU rigs several orders of magnitude faster. A KawPow pool job carries a 32-byte header hash and a block height, so the miner hashes `header_hash || nonce` (8-byte nonce) and submits `[user, job_id, nonce, mix_hash]`. Only the top 64 bits of the hash are compared against the share target.
+
+### Fennec (yescryptr16)
+
+```
+./go-cpuminer -server fnnc.pool-pay.com:4100 -user <your-fennec-wallet> -pass x -algo yescryptr16 -protocol bitcoin
+```
+
+The yescrypt algorithms (`yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`) and the yespower family run on Bitcoin Stratum. Their pools send a share difficulty 65536 times the Bitcoin value, so the miner divides `mining.set_difficulty` by 65536 before building the target; without that every share is rejected. The pure Go hash is around 18 H/s per thread for yescryptr16, far behind the SIMD miners, so use it where correctness matters more than hashrate.
+
+### Verus (VerusHash 2.2)
+
+```
+./go-cpuminer -server <verus-pool>:<port> -user <your-verus-wallet> -pass x -algo verushash -protocol verus
+```
+
+Verus pools speak Stratum, but their jobs are not Bitcoin jobs. The pool builds the coinbase and the merkle tree itself, so `mining.notify` sends no coinb1/coinb2 and no merkle branches; it sends the finished header fields instead, and `mining.subscribe` answers with just `[null, extranonce1]`. Verified against `pool.verus.io:9999`:
+
+```
+mining.notify: [job_id, version, prevhash, merkleroot, saplingroot, ntime, bits, clean, extra]
+mining.set_target: 32-byte big-endian share target (no mining.set_difficulty)
+mining.submit: [user, job_id, ntime, extranonce2, extra]
+```
+
+The hashed header is 140 bytes plus the pool's trailing payload:
+
+```
+version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
+```
+
+All hashes and the numeric fields already arrive in header byte order, and the 32-byte nonce is `extranonce1` (4 bytes, from subscribe) followed by `extranonce2` (28 bytes, swept by the miner), so the job's counter sits at offset 112 and a job covers 2^32 hashes. Shares are compared against the target as a little-endian 256-bit number, which is why the miner only weighs the top 64 bits of the digest. Unlike CryptoNote pools there is no blob with a variable nonce offset, and unlike plain Bitcoin Stratum the difficulty factor is 1. `-type benchmark -algo verushash` reports roughly 2300 H/s per thread here, so this is a correctness-first implementation rather than a competitive one.
+
+Caveat: the daemon serialises `nSolution` with a compact-size length prefix before hashing, while the pool software the live pool is based on hashes header and payload back to back. This miner follows the pool, since the pool is what accepts or rejects shares; mining directly against a Verus daemon would need the prefixed form.
 
 ### Benchmark / test
 
 ```
+./go-cpuminer -type benchmark -algo rx/0
 ./go-cpuminer -type benchmark -algo cn-heavy/xhv
 ./go-cpuminer -type benchmark -algo all
-./go-cpuminer -type test -algo cn-heavy/xhv
+./go-cpuminer -type test -algo rx/0
 ```
 
 ### Docker
 
 ```
-docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpuminer -server pool.hashvault.pro:80 -user hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG -pass x -algo cn-heavy/xhv
+docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpuminer -server pool.supportxmr.com:3333 -user <your-monero-wallet> -pass x -algo rx/0
 ```
 
 ## Performance
 
-Single-thread hashrate vs [xmrig](https://github.com/xmrig/xmrig) 6.26.0 on Windows amd64, Intel Core i7-6700K @ 4.00GHz. Both miners used 1 thread; xmrig was run with `--no-huge-pages`. Reproduce the go-cpuminer column with `./go-cpuminer -type benchmark -algo all`.
+Single-thread hashrate vs [xmrig](https://github.com/xmrig/xmrig) 6.26.0 on Windows amd64, Intel Core i7-6700K @ 4.00GHz. Both miners used 1 thread; xmrig was run with `--no-huge-pages`. Reproduce the go-cpuminer column with `./go-cpuminer -type benchmark -algo all`. RandomX is not in this table; measure it with `-type benchmark -algo rx/0`.
 
 | Algorithm | xmrig (H/s) | go-cpuminer (H/s) | go / xmrig |
 | --- | ---: | ---: | ---: |

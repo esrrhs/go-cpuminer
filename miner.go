@@ -2,11 +2,17 @@ package main
 
 import (
 	"github.com/esrrhs/gohome/common"
-	"github.com/esrrhs/gohome/crypto"
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/pkg/errors"
 	"time"
+
+	"github.com/esrrhs/go-cpuminer/hash"
 )
+
+type poolClient interface {
+	hb()
+	submit(*JobResult)
+}
 
 type Miner struct {
 	validShares   uint64
@@ -15,7 +21,7 @@ type Miner struct {
 
 	exit bool
 
-	pool    *Stratum
+	pool    poolClient
 	workers []*Worker
 	jobs    chan *Job
 	result  chan *JobResult
@@ -23,8 +29,12 @@ type Miner struct {
 	stat *Stat
 }
 
-func NewMiner(server string, algo string, usrname string, password string, thread int) (*Miner, error) {
+func NewMiner(server string, algo string, usrname string, password string, thread int, tlsOn bool, tlsSkipVerify bool, protocol string) (*Miner, error) {
 	m := &Miner{}
+
+	if usrname == "" {
+		return nil, errors.New("miner requires -user wallet address")
+	}
 
 	var al *Algorithm
 	if algo != "" {
@@ -35,7 +45,7 @@ func NewMiner(server string, algo string, usrname string, password string, threa
 		if al.supportAlgoName() == "" {
 			return nil, errors.New("Unable to support algo " + algo)
 		}
-		if !crypto.TestSum(al.supportAlgoName()) {
+		if !hash.Test(al.supportAlgoName()) {
 			return nil, errors.New("test algo fail " + algo)
 		}
 	}
@@ -44,11 +54,25 @@ func NewMiner(server string, algo string, usrname string, password string, threa
 	m.result = make(chan *JobResult, 1024)
 	m.stat = &Stat{}
 
-	p, err := NewStratum(server, al, usrname, password, m.jobs, m.stat)
-	if err != nil {
-		return nil, err
+	switch protocol {
+	case "", "auto", "cryptonote":
+		p, err := NewStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify)
+		if err != nil {
+			return nil, err
+		}
+		m.pool = p
+	case "bitcoin", "verus":
+		if al == nil {
+			return nil, errors.New("bitcoin stratum requires -algo")
+		}
+		p, err := NewBStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify)
+		if err != nil {
+			return nil, err
+		}
+		m.pool = p
+	default:
+		return nil, errors.New("unknown protocol " + protocol)
 	}
-	m.pool = p
 
 	if thread <= 0 {
 		thread = 1
@@ -109,6 +133,12 @@ func (m *Miner) dispatch() {
 	for {
 		select {
 		case j := <-m.jobs:
+			if j.algorithm != nil && j.algorithm.family() == RANDOM_X {
+				if err := hash.Prepare(j.algorithm.hashName(), j.seed); err != nil {
+					loggo.Error("Miner prepare algo=%v fail %v", j.algorithm.name(), err)
+					continue
+				}
+			}
 			seq := addNonceSequence()
 			non := &Nonce{}
 			for _, w := range m.workers {
