@@ -31,6 +31,7 @@ func main() {
 	username := flag.String("user", "", "username")
 	password := flag.String("pass", "x", "password")
 	server := flag.String("server", "pool.supportxmr.com:3333", "pool server addr")
+	protocol := flag.String("protocol", "auto", "pool protocol: auto/cryptonote/bitcoin")
 	thread := flag.Int("thread", 1, "thread num")
 	tlsOn := flag.Bool("tls", false, "connect to the pool with TLS")
 	tlsSkipVerify := flag.Bool("tls-skip-verify", false, "skip TLS certificate verification")
@@ -113,7 +114,7 @@ func main() {
 		}
 		r = t
 	} else if *ty == "miner" {
-		m, err := NewMiner(*server, *algo, *username, *password, *thread, *tlsOn, *tlsSkipVerify)
+		m, err := NewMiner(*server, *algo, *username, *password, *thread, *tlsOn, *tlsSkipVerify, *protocol)
 		if err != nil {
 			loggo.Error("Error initializing miner: %v", err)
 			return

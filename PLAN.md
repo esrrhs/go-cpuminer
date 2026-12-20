@@ -18,7 +18,7 @@
 
 ## 现状
 
-阶段 0 已完成，提交 `2dcec3d`；阶段 1、阶段 2 已完成。后续从阶段 3 开始。
+阶段 0 提交 `2dcec3d`；阶段 1、2、4、5 已完成，阶段 3、6 部分完成。后续继续阶段 6 的 GhostRider 哈希，再进入阶段 7。
 
 当前能计算的算法：
 
@@ -51,7 +51,7 @@
 
 仍待后续阶段处理的协议和默认值：
 
-- CryptoNote Stratum 已可用，Bitcoin Stratum 尚未实现。
+- CryptoNote Stratum 与 Bitcoin Stratum 客户端均已实现；GhostRider 哈希缺失，Bitcoin Stratum 暂时只能跑通协议。
 - KawPow 的 nonce 偏移已经按 8 字节预留，但没有哈希，也没有对应的矿池协议。
 - 其余 RandomX 变体只差参数与向量，阶段 3 处理。
 
@@ -379,7 +379,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
 
-阶段 0、阶段 1、阶段 2、阶段 4、阶段 5 已完成，阶段 3 部分完成。后续从阶段 6 起继续，阶段 3 的 arq/sfx/keva 待补参考向量。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0、阶段 1、阶段 2、阶段 4、阶段 5 已完成，阶段 3、阶段 6 部分完成。后续先补阶段 6 的 GhostRider 哈希与阶段 3 的 arq/sfx/keva 向量，再进入阶段 7。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -391,7 +391,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 3 RandomX 变体 | 部分完成 | 2026-12-20：`rx/wow` 接入 go-randomx 的 `VMConfigWOW`，3 条 RandomWOW 向量通过。`rx/arq`、`rx/sfx`、`rx/keva` 的 VM 参数可以照 xmrig 的 rxconfig 拼出来，但目前没有可核对的参考向量；按本文的规则不提交未经向量验证的哈希，留待补充向量后再做。 |
 | 4 Argon2 | 完成 | 2026-12-20：用 `golang.org/x/crypto/argon2` 实现 `argon2/chukwa`（t=3、m=512 KiB）、`argon2/chukwav2`（t=4、m=1024 KiB）、`argon2/wrkz`（t=4、m=256 KiB），密码是完整 blob、salt 取前 16 字节，与 xmrig 的 `argon2id_hash_raw_ex` 一致。三条 xmrig 向量通过。 |
 | 5 AstroBWT | 完成 | 2026-12-20：按 xmrig 的 astrobwt_dero 实现 Salsa20 keystream、两段计数排序和 SHA3-256，阶段 1 147253 字节，阶段 2 上限按 key 低 20 位扩展。xmrig 向量 `7e8844f2…` 通过。 |
-| 6 GhostRider | 未开始 | |
+| 6 GhostRider | 部分完成 | 2026-12-20：Bitcoin Stratum 客户端已完成（`mining.subscribe` / `authorize` / `set_difficulty` / `notify` / `submit`，含 extranonce 与 coinbase 拼装），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`。GhostRider 哈希未实现：需要 15 个 sph 512 位哈希和 6 个 GhostRider 专用 CN 变体（cn/dark 等），gohome 只覆盖经典 CryptoNote 变体。 |
 | 7 VerusHash | 未开始 | |
 | 8 yespower / yescrypt | 未开始 | |
 | 9 KawPow | 未开始 | |

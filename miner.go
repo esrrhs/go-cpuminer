@@ -9,6 +9,11 @@ import (
 	"github.com/esrrhs/go-cpuminer/hash"
 )
 
+type poolClient interface {
+	hb()
+	submit(*JobResult)
+}
+
 type Miner struct {
 	validShares   uint64
 	staleShares   uint64
@@ -16,7 +21,7 @@ type Miner struct {
 
 	exit bool
 
-	pool    *Stratum
+	pool    poolClient
 	workers []*Worker
 	jobs    chan *Job
 	result  chan *JobResult
@@ -24,7 +29,7 @@ type Miner struct {
 	stat *Stat
 }
 
-func NewMiner(server string, algo string, usrname string, password string, thread int, tlsOn bool, tlsSkipVerify bool) (*Miner, error) {
+func NewMiner(server string, algo string, usrname string, password string, thread int, tlsOn bool, tlsSkipVerify bool, protocol string) (*Miner, error) {
 	m := &Miner{}
 
 	if usrname == "" {
@@ -49,11 +54,25 @@ func NewMiner(server string, algo string, usrname string, password string, threa
 	m.result = make(chan *JobResult, 1024)
 	m.stat = &Stat{}
 
-	p, err := NewStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify)
-	if err != nil {
-		return nil, err
+	switch protocol {
+	case "", "auto", "cryptonote":
+		p, err := NewStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify)
+		if err != nil {
+			return nil, err
+		}
+		m.pool = p
+	case "bitcoin":
+		if al == nil {
+			return nil, errors.New("bitcoin stratum requires -algo")
+		}
+		p, err := NewBStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify)
+		if err != nil {
+			return nil, err
+		}
+		m.pool = p
+	default:
+		return nil, errors.New("unknown protocol " + protocol)
 	}
-	m.pool = p
 
 	if thread <= 0 {
 		thread = 1

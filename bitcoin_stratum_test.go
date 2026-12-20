@@ -1,0 +1,164 @@
+package main
+
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"net"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type fakeBtcPool struct {
+	listener net.Listener
+	submits  chan []json.RawMessage
+}
+
+func (p *fakeBtcPool) addr() string {
+	return p.listener.Addr().String()
+}
+
+func startFakeBtcPool(t *testing.T) *fakeBtcPool {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &fakeBtcPool{listener: l, submits: make(chan []json.RawMessage, 4)}
+
+	const (
+		coinb1   = "01000000"
+		coinb2   = "ffffffff"
+		branch   = "1111111111111111111111111111111111111111111111111111111111111111"
+		prevhash = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+	)
+
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		enc := json.NewEncoder(conn)
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			var req struct {
+				Id     int               `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+				continue
+			}
+
+			switch req.Method {
+			case "mining.subscribe":
+				enc.Encode(map[string]interface{}{
+					"id": req.Id,
+					"result": []interface{}{
+						[]interface{}{[]string{"mining.set_difficulty", "sub"}},
+						"0f0f0f0f",
+						4,
+					},
+					"error": nil,
+				})
+			case "mining.authorize":
+				enc.Encode(map[string]interface{}{"id": req.Id, "result": true, "error": nil})
+				enc.Encode(map[string]interface{}{"id": nil, "method": "mining.set_difficulty", "params": []interface{}{2}})
+				enc.Encode(map[string]interface{}{
+					"id":     nil,
+					"method": "mining.notify",
+					"params": []interface{}{
+						"job-1", prevhash, coinb1, coinb2,
+						[]string{branch},
+						"20000000", "1d00ffff", "5f5e1000", true,
+					},
+				})
+			case "mining.submit":
+				p.submits <- req.Params
+			}
+		}
+	}()
+
+	t.Cleanup(func() { l.Close() })
+	return p
+}
+
+func TestBitcoinStratumNotifyAndSubmit(t *testing.T) {
+	pool := startFakeBtcPool(t)
+	jobs := make(chan *Job, 2)
+	stat := &Stat{}
+
+	b, err := NewBStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, stat, false, false)
+	if err != nil {
+		t.Fatalf("new bstratum: %v", err)
+	}
+
+	var job *Job
+	select {
+	case job = <-jobs:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no bitcoin stratum job")
+	}
+
+	if job.id != "job-1" || job.size != 80 || job.nonceOffset() != 76 || job.nonce() != 0 {
+		t.Fatalf("job id=%v size=%v noncePos=%v nonce=%v", job.id, job.size, job.nonceOffset(), job.nonce())
+	}
+	if v := binary.LittleEndian.Uint32(job.blob[0:]); v != 0x20000000 {
+		t.Fatalf("version = %x", v)
+	}
+	if nt := binary.LittleEndian.Uint32(job.blob[68:]); nt != 0x5f5e1000 {
+		t.Fatalf("ntime = %x", nt)
+	}
+	if nb := binary.LittleEndian.Uint32(job.blob[72:]); nb != 0x1d00ffff {
+		t.Fatalf("nbits = %x", nb)
+	}
+	prev := mustHex(t, "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+	for i := 0; i < 32; i++ {
+		if job.blob[4+i] != prev[31-i] {
+			t.Fatalf("prevhash byte %d = %x, want %x", i, job.blob[4+i], prev[31-i])
+		}
+	}
+
+	coinbase := mustHex(t, "01000000"+"0f0f0f0f"+"00000000"+"ffffffff")
+	root := sha256d(coinbase)
+	root = sha256d(append(root, mustHex(t, strings.Repeat("11", 32))...))
+	if hex.EncodeToString(job.blob[36:68]) != hex.EncodeToString(root) {
+		t.Fatalf("merkle root = %x, want %x", job.blob[36:68], root)
+	}
+
+	b.submit(&JobResult{job: job, nonce: 0x11223344})
+
+	select {
+	case params := <-pool.submits:
+		if len(params) != 5 {
+			t.Fatalf("submit params = %v", params)
+		}
+		want := []string{"wallet", "job-1", "00000000", "5f5e1000", "11223344"}
+		for i, w := range want {
+			var got string
+			if err := json.Unmarshal(params[i], &got); err != nil || got != w {
+				t.Fatalf("submit param %d = %s, want %s", i, params[i], w)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no submit received")
+	}
+
+	if got := atomic.LoadUint32(&stat.submitJob); got != 1 {
+		t.Fatalf("submitJob = %d", got)
+	}
+}
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
