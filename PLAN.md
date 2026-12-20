@@ -436,7 +436,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 
 - README 性能表覆盖全部支持的算法，且每个数字都能用一条命令复现。
 - 至少 `yescryptr16` 与 `verushash` 有明显提升（目标：各自不低于优化前的 2 倍），并在阶段记录里给出前后对比。
-- 向量测试、`go test ./...`、`go vet ./...` 全绿；`-type test -algo all` 通过。
+- 向量测试、`go test ./...`、`go vet ./...` 全绿；`-type benchmark -algo all` 启动时会逐算法跑 `hash.Test`，全部通过（`-type test` 只支持单个算法，`all` 不是合法取值）。
 
 ### 阶段 10 进展
 
