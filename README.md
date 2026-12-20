@@ -16,9 +16,9 @@ CPU miner written in pure Go.
 ## Features
 
 - Pure Go, builds on any platform Go supports
-- Algorithms: `rx/0` (RandomX), `rx/wow` (RandomWOW), `rx/arq` (RandomARQ), `rx/sfx` (RandomSFX), `rx/keva` (RandomKEVA), `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`, `cn/ccx`, `cn/gpu`, `cn/upx2`, `argon2/chukwa`, `argon2/chukwav2`, `argon2/wrkz`, `astrobwt`, `yespower`, `yespower-cryply`, `yespower-jagar`, `yespower-wavi`, `yespower-bsty`, `yespower-sugar`, `yespower-tide`, `yespower-r16`, `gr`, `kawpow/rvn`
+- Algorithms: `rx/0` (RandomX), `rx/wow` (RandomWOW), `rx/arq` (RandomARQ), `rx/sfx` (RandomSFX), `rx/keva` (RandomKEVA), `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`, `cn/ccx`, `cn/gpu`, `cn/upx2`, `argon2/chukwa`, `argon2/chukwav2`, `argon2/wrkz`, `astrobwt`, `yespower`, `yespower-cryply`, `yespower-jagar`, `yespower-wavi`, `yespower-bsty`, `yespower-sugar`, `yespower-tide`, `yespower-r16`, `yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`, `gr`, `kawpow/rvn`
 - Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
-- Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr` and `kawpow/rvn`
+- Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, the yescrypt variants and the yespower family
 - RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
 - Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
@@ -87,6 +87,14 @@ HashVault on `:443` uses a self-signed certificate:
 ```
 
 KawPow exists here to validate the algorithm, not to mine on a CPU: one thread produces roughly 70 H/s, against GPU rigs several orders of magnitude faster. A KawPow pool job carries a 32-byte header hash and a block height, so the miner hashes `header_hash || nonce` (8-byte nonce) and submits `[user, job_id, nonce, mix_hash]`. Only the top 64 bits of the hash are compared against the share target.
+
+### Fennec (yescryptr16)
+
+```
+./go-cpuminer -server fnnc.pool-pay.com:4100 -user <your-fennec-wallet> -pass x -algo yescryptr16 -protocol bitcoin
+```
+
+The yescrypt algorithms (`yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`) and the yespower family run on Bitcoin Stratum. Their pools send a share difficulty 65536 times the Bitcoin value, so the miner divides `mining.set_difficulty` by 65536 before building the target; without that every share is rejected. The pure Go hash is around 18 H/s per thread for yescryptr16, far behind the SIMD miners, so use it where correctness matters more than hashrate.
 
 ### Benchmark / test
 

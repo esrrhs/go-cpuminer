@@ -52,6 +52,10 @@ const (
 	YESPOWER_SUGAR // "yespower-sugar"  yespower 1.0, N=2048, r=32 (Sugarchain)
 	YESPOWER_TIDE  // "yespower-tide"   yespower 1.0, N=2048, r=8 (Tidecoin)
 	YESPOWER_R16   // "yespower-r16"    yespower 1.0, N=4096, r=16 (Yenten)
+	YESCRYPT       // "yescrypt"        yescrypt 0.5, N=2048, r=8 (no client key)
+	YESCRYPT_R8    // "yescryptr8"      yescrypt 0.5, N=2048, r=8, "Client Key"
+	YESCRYPT_R16   // "yescryptr16"     yescrypt 0.5, N=4096, r=16, "Client Key"
+	YESCRYPT_R32   // "yescryptr32"     yescrypt 0.5, N=4096, r=32, "WaviBanana"
 	GR             // "gr"              GhostRider (Raptoreum)
 	KAWPOW_RVN     // "kawpow/rvn"       KawPow (RVN)
 	MAX
@@ -147,6 +151,14 @@ var algorithm_names = []AlgoName{
 	{"yespower-sugar", "yespower-sugar", YESPOWER_SUGAR},
 	{"yespower-tide", "yespower-tide", YESPOWER_TIDE},
 	{"yespower-r16", "yespower-r16", YESPOWER_R16},
+	{"yescrypt", "", YESCRYPT},
+	{"yescryptr8", "", YESCRYPT_R8},
+	{"yescrypt/r8", "", YESCRYPT_R8},
+	{"yescryptr16", "", YESCRYPT_R16},
+	{"yescrypt/r16", "", YESCRYPT_R16},
+	{"yescryptr32", "", YESCRYPT_R32},
+	{"yescrypt/r32", "", YESCRYPT_R32},
+	{"yescryptr8g", "", YESPOWER_BSTY},
 	{"gr", "gr", GR},
 	{"ghostrider", "gr", GR},
 	{"kawpow", "", KAWPOW_RVN},
@@ -198,6 +210,8 @@ func (a *Algorithm) family() int {
 		return ASTROBWT
 	case YESPOWER, YESPOWER_CRY, YESPOWER_JAG, YESPOWER_WAVI, YESPOWER_BSTY, YESPOWER_SUGAR, YESPOWER_TIDE, YESPOWER_R16:
 		return YESPOWER_FAMILY
+	case YESCRYPT, YESCRYPT_R8, YESCRYPT_R16, YESCRYPT_R32:
+		return YESPOWER_FAMILY
 	case GR:
 		return GHOSTRIDER
 	case KAWPOW_RVN:
@@ -205,6 +219,19 @@ func (a *Algorithm) family() int {
 	default:
 		return UNKNOWN
 	}
+}
+
+// diffFactor is the divisor these pools apply to the share difficulty. The
+// yescrypt/yespower coins define their proof of work target with a 2^16 factor,
+// so pools send a difficulty 65536 times the usual Bitcoin value. cpuminer-opt
+// does the same division (opt_target_factor in its yescrypt and yespower
+// gates), and a live yescryptr16 job from fnnc.pool-pay.com sends exactly
+// 2000/65536 for a 2000-hash share.
+func (a *Algorithm) diffFactor() float64 {
+	if a.family() == YESPOWER_FAMILY {
+		return 65536
+	}
+	return 1
 }
 
 func (a *Algorithm) name() string {
@@ -315,6 +342,14 @@ func (a *Algorithm) hashName() string {
 		return "yespower-tide"
 	case YESPOWER_R16:
 		return "yespower-r16"
+	case YESCRYPT:
+		return "yescrypt"
+	case YESCRYPT_R8:
+		return "yescryptr8"
+	case YESCRYPT_R16:
+		return "yescryptr16"
+	case YESCRYPT_R32:
+		return "yescryptr32"
 	case GR:
 		return "gr"
 	case KAWPOW_RVN:

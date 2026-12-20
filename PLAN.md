@@ -27,6 +27,7 @@
 - 本仓库实现的 CryptoNight 扩展：`cn/ccx`、`cn/upx2`、`cn/gpu`
 - Argon2id 家族：`argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`
 - 本仓库实现的 yespower：`yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`
+- 本仓库实现的 yescrypt 挖矿变体：`yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`，别名 `yescryptr8g` 指向 `yespower-bsty`
 - `gr`：GhostRider（Raptoreum），走 Bitcoin Stratum；内部使用 15 个 512 位核心哈希和 6 个 `cn/gr-*` CryptoNight 变体。
 - `rx/0`、`rx/wow`，本仓库基于 `git.gammaspectra.live/P2Pool/go-randomx/v5` 实现，走 CryptoNote Stratum。
 
@@ -353,12 +354,19 @@ VerusHash 面向 CPU，但任务格式不是 CryptoNote blob，也不是普通�
 - 已注册变体：`yespower`（1.0，N=2048，r=32）、`yespower-sugar`（1.0，2048/32，Sugarchain 主网个人化）、`yespower-tide`（1.0，2048/8，Tidecoin 主网参数）、`yespower-r16`（1.0，4096/16，Yenten 主网参数）、`yespower-cryply`（0.5，4096/16，"Client Key"）、`yespower-jagar`（0.5，4096/24，"Jagaricoin"）、`yespower-wavi`（0.5，4096/32，"WaviBanana"）、`yespower-bsty`（0.5，2048/8，输入本身作为个人化）。
 - `hash/yespower_test.go` 覆盖上游 `tests.c` 的 14 组向量（5 组 0.5、9 组 1.0）与 1 组 Sugarchain 主网参数向量，全部由 gcc 编译上游参考实现生成，生成方法写在测试注释里。
 - 活池验证：2026-12-20 用 `nomp.mofumofu.me:3391`（Sugarchain，YespowerSUGAR 0.01 难度）完成真实登录，subscribe/authorize 通过并持续收到任务；提交的 share 被矿池按难度校验并回 `low difficulty share`，说明 header、merkle 与难度换算都正确。
-- 尚未覆盖：yescrypt 原版（非 yespower 0.5）变体的活池未确认。Yenten 在 2019 年硬分叉后改用 yespower 1.0，分叉前的参数（0.5，N=4096，r=16，"Client Key"）与本仓库 `yespower-cryply` 等价。
+- yescrypt 挖矿变体已补齐：`yescrypt`（2048/8，无 client key，HMAC 用输入）、`yescryptr8`（2048/8，"Client Key"）、`yescryptr16`（4096/16，"Client Key"）、`yescryptr32`（4096/32，"WaviBanana"）；`yescryptr8g` 作为别名指向等价的 `yespower-bsty`。它们共用 yescrypt 0.5 内核，个人化字符串决定收尾 HMAC。
+- 参数与实现依据有两条：cpuminer-opt v3.9.11 的 `algo/yescrypt/yescrypt-simd.c`（flags `YESCRYPT_RW|YESCRYPT_PWXFORM`，password 与 salt 都是 80 字节输入）编译成独立程序后，对同一输入算出的四个变体值与 `tests.c` 的 yespower 0.5 向量逐位相同；`fnnc-nodejs-pool` 自带的 `hasher/yescrypt/yescrypt.c` 参数与 cpuminer-opt 完全一致（N=4096、r=16、p=1、"Client Key"），这是矿池校验 share 用的实现。
+- 主网区块向量：Fennec（FNNC）的区块哈希是 SHA256d，yescryptr16 只用于 PoW。因此 `TestYescryptFennecBlock` 用区块 812737 的 80 字节头同时校验 SHA256d 等于浏览器给出的区块哈希、yescryptr16 等于参考实现值 `835504db…010000`，并按 nBits 校验 PoW 低于 target。
+- 活池 share 被接受：2026-12-20 连 `fnnc.pool-pay.com:4100`（yescryptr16，难度 0.030517578125），单线程约 18 H/s，提交的 share 收到 `{"id":3,"result":true}`。这是阶段 8 的最终验收证据。
+- 活池验证还修掉了 Bitcoin Stratum 的两个既有问题：prevhash 必须先按 4 字节字反序（矿池发的是字序反转、字内字节不变的 32 字节，直接整段反转会构造出错误的头）；yescrypt/yespower 家族的分片难度需要除以 65536，`fnnc-nodejs-pool` 发 `miner.diff / 65536` 并用 `(2^64-1)/miner.diff` 校验，与 cpuminer-opt 的 `opt_target_factor` 一致。另外 submit 的应答现在计入 `JobAccept`/`JobFail`，被拒的 share 会打印矿池原文。
+- 已知限制：纯 Go 的 yescryptr16 单线程约 18 H/s，cpuminer-opt 用 SSE2 约 20 KH/s。本阶段只保证结果一致与可挖，不做性能对齐。
 
 ### 阶段 8 验收
 
 - 纳入的每个变体都有向量测试。
 - 至少手工登录一个 yespower 池和一个 yescrypt 池；若其中一类已无活池，记录调查结果。
+
+2026-12-20 结果：`go test ./...` 与 `go vet ./...` 通过；`yespower` 池（Sugarchain）与 `yescryptr16` 池（Fennec）都完成真实登录，后者拿到被接受的 share；`-type test -algo yescryptr16/yescryptr32` 能在启动时通过向量检查并持续跑哈希。
 
 ## 阶段 9：KawPow
 
@@ -412,7 +420,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
 
-阶段 0、阶段 1、阶段 2、阶段 3、阶段 4、阶段 5、阶段 6、阶段 9 已完成，阶段 8 部分完成。后续补阶段 8 的 yescrypt 变体，再进入阶段 7。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0、阶段 1、阶段 2、阶段 3、阶段 4、阶段 5、阶段 6、阶段 8、阶段 9 已完成，阶段 7 未开始。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -426,5 +434,5 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 5 AstroBWT | 完成 | 2026-12-20：按 xmrig 的 astrobwt_dero 实现 Salsa20 keystream、两段计数排序和 SHA3-256，阶段 1 147253 字节，阶段 2 上限按 key 低 20 位扩展。xmrig 向量 `7e8844f2…` 通过。 |
 | 6 GhostRider | 完成 | 2026-12-20：Bitcoin Stratum 客户端完成（subscribe/authorize/set_difficulty/notify/submit，含 extranonce、coinbase、merkle、80 字节头），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`；难度换算修正为 `0xffff * 2^16 / diff`，并支持 `set_difficulty` 晚到重建任务。GhostRider 哈希完成：15 个 512 位核心哈希（13 个来自 Apache-2.0 的 go-hash 并与 Raptoreum sphlib 逐一对比，JH-512 与 CubeHash-512 按 sphlib 移植到 `hash/jh512.go`、`hash/cubehash512.go`）、6 个 GhostRider CN 变体（`cn/gr-*`，加入 variant 1 tweak 与独立掩码，与 Raptoreum `cn_slow_hash` 六组输出一致）、18 轮索引选择与轮换按 Raptoreum `HashGR()` 实现；整链向量取自 xmrig `test_output_gr`。活池 `pool.us.woolypooly.com:3110` 用有效 RTM 地址完成 authorize，收到 `set_difficulty 0.5` 与连续 `gr` 任务。 |
 | 7 VerusHash | 未开始 | |
-| 8 yespower / yescrypt | 部分完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`，15 条向量全部通过，并在 Sugarchain 活池完成真实登录与 share 校验。尚未覆盖 yescrypt 原版（非 yespower）变体的活池。 |
+| 8 yespower / yescrypt | 完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty` 与 `yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`，向量全部通过。Sugarchain 活池完成登录与 share 难度校验；Fennec 活池 `fnnc.pool-pay.com:4100` 上 yescryptr16 的 share 收到 `result:true`。期间修正了 Bitcoin Stratum 的 prevhash 字节序与 yescrypt/yespower 的 65536 难度系数。 |
 | 9 KawPow | 完成 | 2026-12-20：`hash/kawpow.go` 纯 Go 移植 KPHash/KPCache 与 libethash 的 cache、DAG item4，四组参考向量（epoch 0 与 epoch 1）通过。参考程序最初越界写坏堆，输出随机，导致调试多花一轮；修好后与 Go 逐位一致。协议按 `rvn.2miners.com:6060` 实测实现：notify 取 `[job_id, header_hash, seed_hash, target, clean, height]`，支持 `mining.set_target` 的 32 字节 target，submit 发送 `[user, job_id, nonce, mix_hash]`，worker 因此改为 8 字节 nonce 并回传 mix hash。假矿池测试与真实池登录（高度 4676600/4676601）均通过，单线程约 70 H/s，文档标注为正确性实现。 |

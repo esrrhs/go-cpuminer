@@ -33,7 +33,7 @@ func startFakeBtcPool(t *testing.T) *fakeBtcPool {
 		coinb1   = "01000000"
 		coinb2   = "ffffffff"
 		branch   = "1111111111111111111111111111111111111111111111111111111111111111"
-		prevhash = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+		prevhash = "f5e31cedfdf0bc98886e0d3bc9bd1727ae8645ee66732e8123e936b49a903b87"
 	)
 
 	go func() {
@@ -80,6 +80,7 @@ func startFakeBtcPool(t *testing.T) *fakeBtcPool {
 				})
 			case "mining.submit":
 				p.submits <- req.Params
+				enc.Encode(map[string]interface{}{"id": req.Id, "result": true, "error": nil})
 			}
 		}
 	}()
@@ -117,11 +118,13 @@ func TestBitcoinStratumNotifyAndSubmit(t *testing.T) {
 	if nb := binary.LittleEndian.Uint32(job.blob[72:]); nb != 0x1d00ffff {
 		t.Fatalf("nbits = %x", nb)
 	}
-	prev := mustHex(t, "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
-	for i := 0; i < 32; i++ {
-		if job.blob[4+i] != prev[31-i] {
-			t.Fatalf("prevhash byte %d = %x, want %x", i, job.blob[4+i], prev[31-i])
-		}
+	// Bitcoin Stratum sends the previous block hash with the word order reversed
+	// and the bytes inside each word untouched, as captured from
+	// fnnc.pool-pay.com:4100. The header needs the internal order, so each word
+	// is byte swapped back in place.
+	wantPrev := mustHex(t, "ed1ce3f598bcf0fd3b0d6e882717bdc9ee4586ae812e7366b436e923873b909a")
+	if hex.EncodeToString(job.blob[4:36]) != hex.EncodeToString(wantPrev) {
+		t.Fatalf("prevhash = %x, want %x", job.blob[4:36], wantPrev)
 	}
 
 	coinbase := mustHex(t, "01000000"+"0f0f0f0f"+"00000000"+"ffffffff")
@@ -151,6 +154,13 @@ func TestBitcoinStratumNotifyAndSubmit(t *testing.T) {
 
 	if got := atomic.LoadUint32(&stat.submitJob); got != 1 {
 		t.Fatalf("submitJob = %d", got)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for atomic.LoadUint32(&stat.submitJobOK) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("accepted share was not counted")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

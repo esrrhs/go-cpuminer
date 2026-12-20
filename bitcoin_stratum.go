@@ -68,7 +68,10 @@ type BStratum struct {
 	writeLock sync.Mutex
 	stateLock sync.Mutex
 	pending   map[int]chan btcResponse
-	sequence  int
+	// submits holds the request ids of mining.submit calls that still wait for
+	// the pool's verdict, so accepted and rejected shares reach the statistics.
+	submits  map[int]bool
+	sequence int
 
 	extranonce1 string
 	en2Size     int
@@ -90,6 +93,7 @@ func NewBStratum(pool string, alg *Algorithm, user string, pass string, jobs cha
 		tlsOn:         tlsOn,
 		tlsSkipVerify: tlsSkipVerify,
 		pending:       make(map[int]chan btcResponse),
+		submits:       make(map[int]bool),
 		sequence:      1,
 	}
 
@@ -235,11 +239,42 @@ func (b *BStratum) listen() {
 		}
 
 		if len(rsp.Error) > 0 && string(rsp.Error) != "null" {
+			if b.takeSubmit(rsp.Id) {
+				atomic.AddUint32(&b.stat.submitJobFail, 1)
+				loggo.Error("BStratum share rejected %s", rsp.Error)
+				continue
+			}
 			b.deliver(rsp.Id, btcResponse{err: fmt.Errorf("rpc error %s", rsp.Error)})
 		} else {
+			if b.takeSubmit(rsp.Id) {
+				atomic.AddUint32(&b.stat.submitJobOK, 1)
+				loggo.Debug("BStratum share accepted %v", rsp.Id)
+				continue
+			}
 			b.deliver(rsp.Id, btcResponse{result: rsp.Result})
 		}
 	}
+}
+
+// submitID allocates a request id and marks it as a pending share verdict.
+func (b *BStratum) submitID() int {
+	b.stateLock.Lock()
+	defer b.stateLock.Unlock()
+	id := b.sequence
+	b.sequence++
+	b.submits[id] = true
+	return id
+}
+
+// takeSubmit reports whether id belongs to a mining.submit and forgets it.
+func (b *BStratum) takeSubmit(id int) bool {
+	b.stateLock.Lock()
+	defer b.stateLock.Unlock()
+	if !b.submits[id] {
+		return false
+	}
+	delete(b.submits, id)
+	return true
 }
 
 func (b *BStratum) deliver(id int, r btcResponse) {
@@ -466,8 +501,14 @@ func (b *BStratum) buildJob(bj *btcJob) (*Job, error) {
 	}
 	var header [80]byte
 	binary.LittleEndian.PutUint32(header[0:], version)
+	// Bitcoin Stratum sends the previous block hash with the order of its 32-bit
+	// words reversed and the bytes inside each word untouched. The 80-byte
+	// header stores the hash in internal order, so each word is byte swapped
+	// back without moving the words. fnnc-nodejs-pool builds the header the same
+	// way (blockBuilder.js: prevInternal copied as is, notify sent through
+	// swapWords).
 	for i := 0; i < 32; i++ {
-		header[4+i] = prev[31-i]
+		header[4+i] = prev[(i&^3)+(3-(i&3))]
 	}
 	copy(header[36:], root)
 	binary.LittleEndian.PutUint32(header[68:], ntime)
@@ -484,7 +525,11 @@ func (b *BStratum) buildJob(bj *btcJob) (*Job, error) {
 	// Bitcoin difficulty 1 target is 0xffff * 2^208. Comparing the top 64
 	// bits of the hash (sum[24:] as little endian) uses the same value
 	// shifted down by 2^192, i.e. 0xffff * 2^16 / difficulty.
-	job.target = btcTarget(diff)
+	factor := 1.0
+	if b.alg != nil {
+		factor = b.alg.diffFactor()
+	}
+	job.target = btcTarget(diff / factor)
 	job.diff = toDiff(job.target)
 	return job, nil
 }
@@ -528,7 +573,9 @@ func (b *BStratum) submit(jr *JobResult) {
 
 	// Bitcoin Stratum pools answer submits asynchronously; do not block the
 	// commit loop waiting for a response.
-	if err := b.write("mining.submit", b.nextID(), []interface{}{b.user, jr.job.id, en2, ntime, nonce}); err != nil {
+	id := b.submitID()
+	if err := b.write("mining.submit", id, []interface{}{b.user, jr.job.id, en2, ntime, nonce}); err != nil {
+		b.takeSubmit(id)
 		loggo.Error("BStratum submit fail %v", err)
 		atomic.AddUint32(&b.stat.submitJobFail, 1)
 		return
@@ -557,7 +604,9 @@ func (b *BStratum) submitKawPow(jr *JobResult) {
 		return
 	}
 
-	if err := b.write("mining.submit", b.nextID(), []interface{}{b.user, jr.job.id, nonceStr, mixStr}); err != nil {
+	id := b.submitID()
+	if err := b.write("mining.submit", id, []interface{}{b.user, jr.job.id, nonceStr, mixStr}); err != nil {
+		b.takeSubmit(id)
 		loggo.Error("BStratum kawpow submit fail %v", err)
 		atomic.AddUint32(&b.stat.submitJobFail, 1)
 		return

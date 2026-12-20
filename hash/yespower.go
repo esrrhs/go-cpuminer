@@ -47,6 +47,21 @@ var yespowerVariants = map[string]yespowerVariant{
 	// Yenten mainnet parameters after the 2019 fork, see its
 	// src/primitives/block.cpp (yespower 1.0, N=4096, r=16, no personalization).
 	"yespower-r16": {version: yespower10, n: 4096, r: 16},
+
+	// The yescrypt mining variants predate yespower: cpuminer-opt implements
+	// them with the yescrypt 0.5 core (salsa20/8, no S-box writes) and pass the
+	// 80-byte header as both password and salt. The only difference between the
+	// variants is N, r and the string used in the final HMAC. That is the same
+	// construction as yespower 0.5, so they share the core below.
+	//
+	// yescrypt: N=2048, r=8, no client key (the input is used in the HMAC).
+	"yescrypt": {version: yespower05, n: 2048, r: 8, persFromInput: true},
+	// yescryptr8: N=2048, r=8, client key "Client Key".
+	"yescryptr8": {version: yespower05, n: 2048, r: 8, pers: []byte("Client Key")},
+	// yescryptr16: N=4096, r=16, client key "Client Key".
+	"yescryptr16": {version: yespower05, n: 4096, r: 16, pers: []byte("Client Key")},
+	// yescryptr32: N=4096, r=32, client key "WaviBanana".
+	"yescryptr32": {version: yespower05, n: 4096, r: 32, pers: []byte("WaviBanana")},
 }
 
 const (
@@ -402,6 +417,13 @@ func (v yespowerVector) variant() yespowerVariant {
 // yespowerVectors were produced by compiling the upstream reference
 // implementation (openwall/yespower yespower-ref.c + sha256.c + tests.c) with
 // gcc -O2 and running its test program on 2026-12-20.
+//
+// The yescrypt mining variants reuse the yescrypt 0.5 cases below. They were
+// additionally checked on 2026-12-20 by compiling cpuminer-opt v3.9.11's
+// algo/yescrypt/yescrypt-simd.c (with sha256_Y.c and OpenSSL, flags
+// YESCRYPT_RW|YESCRYPT_PWXFORM, passwd = salt = the 80-byte input) and running
+// it on the same input: yescrypt, yescryptr8, yescryptr16 and yescryptr32 all
+// returned exactly the hashes listed here for the matching parameters.
 var yespowerVectors = []yespowerVector{
 	{yespower05, 2048, 8, "Client Key", false, "a59fec4c4fdda16e3b1405adda66d525b68e7cadfcfe6ac066c7ad118cd80590"},
 	{yespower05, 2048, 8, "", true, "5ea2b2956a9eace30a3237ff1d441edee1dc25aab8f0ea15c12165f83a7bc265"},
