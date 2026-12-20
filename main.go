@@ -31,7 +31,7 @@ func main() {
 	username := flag.String("user", "", "username")
 	password := flag.String("pass", "x", "password")
 	server := flag.String("server", "pool.supportxmr.com:3333", "pool server addr")
-	protocol := flag.String("protocol", "auto", "pool protocol: auto/cryptonote/bitcoin")
+	protocol := flag.String("protocol", "auto", "pool protocol: auto/cryptonote/bitcoin/verus")
 	thread := flag.Int("thread", 1, "thread num")
 	tlsOn := flag.Bool("tls", false, "connect to the pool with TLS")
 	tlsSkipVerify := flag.Bool("tls-skip-verify", false, "skip TLS certificate verification")

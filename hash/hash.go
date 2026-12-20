@@ -37,14 +37,14 @@ func loadAlgos() {
 		algoSet[name] = struct{}{}
 	}
 
-	extra := make([]string, 0, len(cnExtVariants)+len(rxConfigs)+len(argon2Variants)+len(yespowerVariants)+2)
+	extra := make([]string, 0, len(cnExtVariants)+len(rxConfigs)+len(argon2Variants)+len(yespowerVariants)+3)
 	for name := range cnExtVariants {
 		extra = append(extra, name)
 	}
 	for name := range yespowerVariants {
 		extra = append(extra, name)
 	}
-	extra = append(extra, cnGPUAlgo, astrobwtAlgo, grAlgo, kawpowAlgo)
+	extra = append(extra, cnGPUAlgo, astrobwtAlgo, grAlgo, kawpowAlgo, verusHashAlgo)
 	for name := range argon2Variants {
 		extra = append(extra, name)
 	}
@@ -89,6 +89,9 @@ func Test(algo string) bool {
 	if algo == kawpowAlgo {
 		return testKawPow()
 	}
+	if algo == verusHashAlgo {
+		return testVerusHash()
+	}
 	if _, ok := yespowerVariants[algo]; ok {
 		return testYespower(algo)
 	}
@@ -125,6 +128,9 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 	}
 	if algo == kawpowAlgo {
 		return kawpowSum(blob, height)
+	}
+	if algo == verusHashAlgo {
+		return verusHash(blob)
 	}
 	if v, ok := yespowerVariants[algo]; ok {
 		return yespowerSum(blob, v)

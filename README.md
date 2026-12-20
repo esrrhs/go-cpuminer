@@ -1,4 +1,4 @@
-# go-cpuminer
+﻿# go-cpuminer
 
 > **Disclaimer.** This project is intended only for educational research, CPU benchmarking, and authorized self-owned hardware testing. Do not deploy it on systems you do not own or lack explicit authorization to operate, or use it in violation of local laws or regulations. The authors accept no liability for misuse.
 
@@ -16,9 +16,9 @@ CPU miner written in pure Go.
 ## Features
 
 - Pure Go, builds on any platform Go supports
-- Algorithms: `rx/0` (RandomX), `rx/wow` (RandomWOW), `rx/arq` (RandomARQ), `rx/sfx` (RandomSFX), `rx/keva` (RandomKEVA), `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`, `cn/ccx`, `cn/gpu`, `cn/upx2`, `argon2/chukwa`, `argon2/chukwav2`, `argon2/wrkz`, `astrobwt`, `yespower`, `yespower-cryply`, `yespower-jagar`, `yespower-wavi`, `yespower-bsty`, `yespower-sugar`, `yespower-tide`, `yespower-r16`, `yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`, `gr`, `kawpow/rvn`
+- Algorithms: `rx/0` (RandomX), `rx/wow` (RandomWOW), `rx/arq` (RandomARQ), `rx/sfx` (RandomSFX), `rx/keva` (RandomKEVA), `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`, `cn/ccx`, `cn/gpu`, `cn/upx2`, `argon2/chukwa`, `argon2/chukwav2`, `argon2/wrkz`, `astrobwt`, `yespower`, `yespower-cryply`, `yespower-jagar`, `yespower-wavi`, `yespower-bsty`, `yespower-sugar`, `yespower-tide`, `yespower-r16`, `yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`, `gr`, `kawpow/rvn`, `verushash`
 - Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
-- Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, the yescrypt variants and the yespower family
+- Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, `verushash`, the yescrypt variants and the yespower family; Verus pools (`-protocol verus`) use the same calls with the extra sapling root and solution header fields
 - RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
 - Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
@@ -45,7 +45,7 @@ Cross-compile all platforms and zip artifacts:
 | `-user` | | wallet / username; required in miner mode |
 | `-pass` | `x` | password |
 | `-thread` | `1` | worker threads |
-| `-protocol` | `auto` | pool protocol: `auto`/`cryptonote`/`bitcoin` |
+| `-protocol` | `auto` | pool protocol: `auto`/`cryptonote`/`bitcoin`/`verus` |
 | `-tls` | `false` | connect with TLS; `stratum+ssl://` also enables TLS |
 | `-tls-skip-verify` | `false` | skip TLS certificate verification; needed for self-signed pools such as HashVault `:443` |
 | `-rx-light` | `false` | RandomX light mode: no dataset, much slower |
@@ -95,6 +95,20 @@ KawPow exists here to validate the algorithm, not to mine on a CPU: one thread p
 ```
 
 The yescrypt algorithms (`yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`) and the yespower family run on Bitcoin Stratum. Their pools send a share difficulty 65536 times the Bitcoin value, so the miner divides `mining.set_difficulty` by 65536 before building the target; without that every share is rejected. The pure Go hash is around 18 H/s per thread for yescryptr16, far behind the SIMD miners, so use it where correctness matters more than hashrate.
+
+### Verus (VerusHash 2.2)
+
+```
+./go-cpuminer -server <verus-pool>:<port> -user <your-verus-wallet> -pass x -algo verushash -protocol verus
+```
+
+Verus pools speak Stratum, but their jobs are not Bitcoin jobs. `mining.notify` appends the final sapling root and the block's solution vector to the nine Bitcoin fields, `mining.set_target` carries the share target as a full 32-byte big-endian number instead of a difficulty, and the serialised header that gets hashed is:
+
+```
+version(4) prevhash(32) merkle(32) sapling(32) time(4) bits(4) nonce(4) compact-size(solution) solution
+```
+
+With a 27-byte solution that is 140 bytes, the size the reference header uses. The miner iterates the 4-byte `nonce` at offset 108 and submits `[user, job_id, extranonce2, ntime, nonce]`; the pool-supplied solution stays fixed, which is why a job's nonce range is 2^32. Unlike CryptoNote pools there is no blob-with-variable-nonce-offset, and unlike plain Bitcoin Stratum the difficulty factor is 1 while the hash is the top 64 bits of the VerusHash digest.
 
 ### Benchmark / test
 

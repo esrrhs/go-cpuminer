@@ -1,4 +1,4 @@
-# go-cpuminer
+﻿# go-cpuminer
 
 [<img src="https://img.shields.io/github/license/esrrhs/go-cpuminer">](https://github.com/esrrhs/go-cpuminer)
 [<img src="https://img.shields.io/github/languages/top/esrrhs/go-cpuminer">](https://github.com/esrrhs/go-cpuminer)
@@ -14,9 +14,9 @@
 ## 特性
 
 - 纯 Go 实现，可编译到 Go 支持的任意平台
-- 算法：`rx/0`（RandomX）、`rx/wow`（RandomWOW）、`rx/arq`（RandomARQ）、`rx/sfx`（RandomSFX）、`rx/keva`（RandomKEVA）、`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`、`cn/ccx`、`cn/gpu`、`cn/upx2`、`argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`、`astrobwt`、`yespower`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`、`gr`、`kawpow/rvn`
+- 算法：`rx/0`（RandomX）、`rx/wow`（RandomWOW）、`rx/arq`（RandomARQ）、`rx/sfx`（RandomSFX）、`rx/keva`（RandomKEVA）、`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`、`cn/ccx`、`cn/gpu`、`cn/upx2`、`argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`、`astrobwt`、`yespower`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`、`gr`、`kawpow/rvn`、`verushash`
 - Kryptokrona 的共识算法是 CryptoNight Lite v1，用 `-algo cn-lite/1` 即可
-- 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS；另实现 Bitcoin Stratum（`-protocol bitcoin`）的订阅/授权/任务/提交，支持 `gr`、`kawpow/rvn`、yescrypt 系列与 yespower 系列
+- 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS；另实现 Bitcoin Stratum（`-protocol bitcoin`）的订阅/授权/任务/提交，支持 `gr`、`kawpow/rvn`、yescrypt 系列与 yespower 系列；Verus 池走 `-protocol verus`，任务比普通 Bitcoin Stratum 多出 sapling root 与 solution 两个头部字段
 - RandomX 默认使用 256 MiB cache 和约 2 GiB dataset；`-rx-light` 跳过 dataset，速度会明显变慢
 - 矿池下发尚未实现的算法时直接拒绝任务，不会用错误哈希去提交
 
@@ -43,7 +43,7 @@ go build
 | `-user` | | 钱包 / 用户名；miner 模式必填 |
 | `-pass` | `x` | 密码 |
 | `-thread` | `1` | 工作线程数 |
-| `-protocol` | `auto` | 矿池协议：`auto`/`cryptonote`/`bitcoin` |
+| `-protocol` | `auto` | 矿池协议：`auto`/`cryptonote`/`bitcoin`/`verus` |
 | `-tls` | `false` | 使用 TLS 连接；`stratum+ssl://` 也会启用 TLS |
 | `-tls-skip-verify` | `false` | 跳过 TLS 证书校验；HashVault `:443` 这类自签证书矿池需要打开 |
 | `-rx-light` | `false` | RandomX light 模式：不建 dataset，速度明显变慢 |
@@ -93,6 +93,20 @@ KawPow 在这里的作用是验证算法，不是用 CPU 挖矿：单线程大�
 ```
 
 yescrypt 系列（`yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`）与 yespower 系列都走 Bitcoin Stratum。这类矿池下发的分片难度是比特币标准的 65536 倍，所以程序会先把 `mining.set_difficulty` 除以 65536 再算 target；不做这一步，提交的 share 会全部被拒。纯 Go 的 yescryptr16 单线程约 18 H/s，远低于 SIMD 矿工，适用场景是验证正确性而不是追求算力。
+
+### Verus（VerusHash 2.2）
+
+```
+./go-cpuminer -server <verus 矿池地址> -user <你的 Verus 钱包地址> -pass x -algo verushash -protocol verus
+```
+
+Verus 矿池也用 Stratum，但任务不是比特币任务：`mining.notify` 在比特币的九个字段之后追加 sapling root 与区块的 solution 字节，`mining.set_target` 直接下发 32 字节大端 target（不是难度标量），参与哈希的头部序列化是：
+
+```
+version(4) prevhash(32) merkle(32) sapling(32) time(4) bits(4) nonce(4) compact-size(solution) solution
+```
+
+solution 取 27 字节时整段正好 140 字节，与参考实现的头部长度一致。矿工只递增偏移 108 的 4 字节 nonce，提交 `[user, job_id, extranonce2, ntime, nonce]`；矿池下发的 solution 保持不变，所以一个任务的 nonce 空间是 2^32。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1，比较的是 VerusHash 摘要的高 64 位。
 
 ### 性能测试 / 挖矿测试
 

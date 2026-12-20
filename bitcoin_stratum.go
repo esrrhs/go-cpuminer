@@ -44,6 +44,27 @@ type kawpowJob struct {
 	height uint64
 }
 
+// verusJob is one mining.notify payload from a Verus pool. Verus pools extend
+// the Bitcoin Stratum job with the two header fields Bitcoin does not have: the
+// final sapling root and the block's solution vector. The accepted layout is
+// [job_id, prevhash, coinb1, coinb2, merkle_branch[], version, nbits, ntime,
+// clean_jobs, sapling_root, solution]; the last two may be missing, in which
+// case the sapling root is zero and the solution is 27 zero bytes (the size
+// that makes the serialised header 140 bytes).
+type verusJob struct {
+	id       string
+	prevhash string
+	coinb1   string
+	coinb2   string
+	branches []string
+	version  string
+	nbits    string
+	ntime    string
+	clean    bool
+	sapling  string
+	solution string
+}
+
 type btcResponse struct {
 	result json.RawMessage
 	err    error
@@ -79,6 +100,7 @@ type BStratum struct {
 	targetHex   string
 	job         *btcJob
 	kpJob       *kawpowJob
+	verusJobCur *verusJob
 }
 
 func NewBStratum(pool string, alg *Algorithm, user string, pass string, jobs chan *Job, stat *Stat, tlsOn bool, tlsSkipVerify bool) (*BStratum, error) {
@@ -323,12 +345,15 @@ func (b *BStratum) handle(method string, params json.RawMessage) error {
 		b.targetHex = p[0]
 		cur := b.job
 		curKP := b.kpJob
+		curV := b.verusJobCur
 		b.stateLock.Unlock()
 		loggo.Info("BStratum set target %v", p[0])
 		var job *Job
 		var err error
 		if curKP != nil {
 			job, err = b.buildKawPowJob(curKP)
+		} else if curV != nil {
+			job, err = b.buildVerusJob(curV)
 		} else if cur != nil {
 			job, err = b.buildJob(cur)
 		}
@@ -428,6 +453,9 @@ func (b *BStratum) handleNotify(params json.RawMessage) error {
 	if b.alg != nil && b.alg.family() == KAWPOW {
 		return b.handleKawPowNotify(params)
 	}
+	if b.alg != nil && b.alg.family() == VERUS_HASH {
+		return b.handleVerusNotify(params)
+	}
 
 	var p []json.RawMessage
 	if err := json.Unmarshal(params, &p); err != nil || len(p) < 9 {
@@ -464,6 +492,155 @@ func (b *BStratum) handleNotify(params json.RawMessage) error {
 		loggo.Warn("BStratum job channel full, drop %v", j.id)
 	}
 	return nil
+}
+
+// handleVerusNotify parses the Verus mining.notify layout described on verusJob
+// and turns it into a job.
+func (b *BStratum) handleVerusNotify(params json.RawMessage) error {
+	var p []json.RawMessage
+	if err := json.Unmarshal(params, &p); err != nil || len(p) < 9 {
+		return fmt.Errorf("bad verus notify %s", params)
+	}
+
+	j := &verusJob{}
+	for i, dst := range []*string{&j.id, &j.prevhash, &j.coinb1, &j.coinb2} {
+		if err := json.Unmarshal(p[i], dst); err != nil {
+			return fmt.Errorf("bad verus notify field %d", i)
+		}
+	}
+	if err := json.Unmarshal(p[4], &j.branches); err != nil {
+		return fmt.Errorf("bad verus merkle branches")
+	}
+	for i, dst := range []*string{&j.version, &j.nbits, &j.ntime} {
+		if err := json.Unmarshal(p[5+i], dst); err != nil {
+			return fmt.Errorf("bad verus notify field %d", i+5)
+		}
+	}
+	if err := json.Unmarshal(p[8], &j.clean); err != nil {
+		loggo.Warn("BStratum verus clean jobs %s", p[8])
+	}
+	if len(p) > 9 {
+		if err := json.Unmarshal(p[9], &j.sapling); err != nil {
+			return fmt.Errorf("bad verus sapling root")
+		}
+	}
+	if len(p) > 10 {
+		if err := json.Unmarshal(p[10], &j.solution); err != nil {
+			return fmt.Errorf("bad verus solution")
+		}
+	}
+
+	b.stateLock.Lock()
+	b.verusJobCur = j
+	b.stateLock.Unlock()
+
+	job, err := b.buildVerusJob(j)
+	if err != nil {
+		return err
+	}
+
+	select {
+	case b.jobs <- job:
+	default:
+		loggo.Warn("BStratum job channel full, drop %v", j.id)
+	}
+	return nil
+}
+
+// buildVerusJob assembles the serialised Verus block header the pool's job
+// describes. Unlike Bitcoin the header carries the final sapling root and a
+// solution vector, and VerusHash is computed over the whole serialisation:
+//
+//	version(4) prevhash(32) merkle(32) sapling(32) time(4) bits(4) nonce(4)
+//	compact-size(solution) solution
+//
+// The pool's share target arrives through mining.set_target as a 32-byte
+// big-endian number, so only the pool-supplied target or difficulty is used.
+func (b *BStratum) buildVerusJob(vj *verusJob) (*Job, error) {
+	b.stateLock.Lock()
+	en1, en2Size, diff, targetHex := b.extranonce1, b.en2Size, b.diff, b.targetHex
+	b.stateLock.Unlock()
+
+	if en2Size <= 0 || en1 == "" {
+		return nil, fmt.Errorf("pool did not report extranonce1/size")
+	}
+
+	ok, coinbase := fromHex(vj.coinb1 + en1 + strings.Repeat("0", en2Size*2) + vj.coinb2)
+	if !ok {
+		return nil, fmt.Errorf("bad verus coinbase")
+	}
+	root := sha256d(coinbase)
+	for _, branch := range vj.branches {
+		ok, raw := fromHex(branch)
+		if !ok || len(raw) != 32 {
+			return nil, fmt.Errorf("bad verus merkle branch %v", branch)
+		}
+		root = sha256d(append(root, raw...))
+	}
+
+	version, ok1 := hexUint32(vj.version)
+	ntime, ok2 := hexUint32(vj.ntime)
+	nbits, ok3 := hexUint32(vj.nbits)
+	if !ok1 || !ok2 || !ok3 {
+		return nil, fmt.Errorf("bad verus header fields")
+	}
+	ok, prev := fromHex(vj.prevhash)
+	if !ok || len(prev) != 32 {
+		return nil, fmt.Errorf("bad verus prevhash")
+	}
+
+	sapling := make([]byte, 32)
+	if vj.sapling != "" {
+		ok, raw := fromHex(vj.sapling)
+		if !ok || len(raw) != 32 {
+			return nil, fmt.Errorf("bad verus sapling root %v", vj.sapling)
+		}
+		sapling = raw
+	}
+
+	solution := make([]byte, 27)
+	if vj.solution != "" {
+		ok, raw := fromHex(vj.solution)
+		if !ok || len(raw) >= 253 {
+			return nil, fmt.Errorf("bad verus solution")
+		}
+		solution = raw
+	}
+	if len(solution) == 0 {
+		solution = make([]byte, 27)
+	}
+
+	// 112 bytes of fixed header, one compact-size byte, then the solution.
+	blob := make([]byte, 0, 113+len(solution))
+	blob = append(blob, make([]byte, 112)...)
+	binary.LittleEndian.PutUint32(blob[0:], version)
+	for i := 0; i < 32; i++ {
+		blob[4+i] = prev[(i&^3)+(3-(i&3))]
+	}
+	copy(blob[36:], root)
+	copy(blob[68:], sapling)
+	binary.LittleEndian.PutUint32(blob[100:], ntime)
+	binary.LittleEndian.PutUint32(blob[104:], nbits)
+	blob = append(blob, byte(len(solution)))
+	blob = append(blob, solution...)
+
+	job := &Job{}
+	job.id = vj.id
+	job.algorithm = b.alg
+	job.noncePos = 108
+	if !job.setBlob(hex.EncodeToString(blob)) {
+		return nil, fmt.Errorf("set blob fail")
+	}
+
+	if targetHex != "" {
+		if !job.setTarget(targetHex) {
+			return nil, fmt.Errorf("bad verus target %v", targetHex)
+		}
+	} else {
+		job.target = btcTarget(diff)
+		job.diff = toDiff(job.target)
+	}
+	return job, nil
 }
 
 func (b *BStratum) buildJob(bj *btcJob) (*Job, error) {
@@ -553,6 +730,10 @@ func (b *BStratum) submit(jr *JobResult) {
 		b.submitKawPow(jr)
 		return
 	}
+	if jr.job.algorithm.family() == VERUS_HASH {
+		b.submitVerus(jr)
+		return
+	}
 
 	b.stateLock.Lock()
 	en2Size := b.en2Size
@@ -608,6 +789,37 @@ func (b *BStratum) submitKawPow(jr *JobResult) {
 	if err := b.write("mining.submit", id, []interface{}{b.user, jr.job.id, nonceStr, mixStr}); err != nil {
 		b.takeSubmit(id)
 		loggo.Error("BStratum kawpow submit fail %v", err)
+		atomic.AddUint32(&b.stat.submitJobFail, 1)
+		return
+	}
+}
+
+// submitVerus sends [user, job_id, extranonce2, ntime, nonce]. Verus pools build
+// the same coinbase/merkle tree as Bitcoin Stratum, so the only extra state the
+// pool keeps is the sapling root and solution it put in mining.notify; the nonce
+// is the 4-byte field at offset 108 of the serialised header.
+func (b *BStratum) submitVerus(jr *JobResult) {
+	b.stateLock.Lock()
+	en2Size := b.en2Size
+	ntime := ""
+	if b.verusJobCur != nil {
+		ntime = b.verusJobCur.ntime
+	}
+	b.stateLock.Unlock()
+
+	if ntime == "" {
+		ntime = fmt.Sprintf("%08x", binary.LittleEndian.Uint32(jr.job.blob[100:]))
+	}
+
+	atomic.AddUint32(&b.stat.submitJob, 1)
+
+	en2 := strings.Repeat("0", en2Size*2)
+	nonce := fmt.Sprintf("%08x", uint32(jr.nonce))
+
+	id := b.submitID()
+	if err := b.write("mining.submit", id, []interface{}{b.user, jr.job.id, en2, ntime, nonce}); err != nil {
+		b.takeSubmit(id)
+		loggo.Error("BStratum verus submit fail %v", err)
 		atomic.AddUint32(&b.stat.submitJobFail, 1)
 		return
 	}

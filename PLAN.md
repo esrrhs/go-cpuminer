@@ -1,4 +1,4 @@
-# 算法与矿池接入计划
+﻿# 算法与矿池接入计划
 
 本文是后续实现的执行依据。按阶段顺序做，上一阶段的验收通过后再进入下一阶段。
 
@@ -18,7 +18,7 @@
 
 ## 现状
 
-阶段 0 提交 `2dcec3d`；阶段 1、2、3、4、5、6 已完成，阶段 8 部分完成。后续补阶段 8 的 yescrypt，再进入阶段 7、9。
+阶段 0 提交 `2dcec3d`；阶段 0–6、8、9 已完成，阶段 7（VerusHash 2.2）已完成并提交。全部阶段收尾。
 
 当前能计算的算法：
 
@@ -29,6 +29,7 @@
 - 本仓库实现的 yespower：`yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`
 - 本仓库实现的 yescrypt 挖矿变体：`yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`，别名 `yescryptr8g` 指向 `yespower-bsty`
 - `gr`：GhostRider（Raptoreum），走 Bitcoin Stratum；内部使用 15 个 512 位核心哈希和 6 个 `cn/gr-*` CryptoNight 变体。
+- `verushash`：VerusHash 2.2（Verus / VRSC），本仓库纯 Go 实现，走 `-protocol verus`。
 - `rx/0`、`rx/wow`，本仓库基于 `git.gammaspectra.live/P2Pool/go-randomx/v5` 实现，走 CryptoNote Stratum。
 
 阶段 0 已经落地的底座：
@@ -326,11 +327,26 @@ VerusHash 面向 CPU，但任务格式不是 CryptoNote blob，也不是普通�
 - 在阶段 6 的 Stratum 客户端上增加 Verus 任务解析和提交格式。
 - blob 上限和 nonce / solution 字段按 Verus 任务重新核对。
 
+### 阶段 7 进展
+
+已实现：
+
+- `hash/haraka.go` + `hash/haraka_rc.go`：Haraka v2 的 512/256 核心，AES 轮用 S 盒与 xtime 现场计算，`haraka512Port`、`haraka256Port`、`haraka512PortKeyed` 对应参考实现 `haraka_portable.c`。向量取自同一份 C 源码编译结果。
+- `hash/verushash.go`：VerusHash 2.2。按 `CVerusHashV2::Write` 做 32 字节一段的 Haraka-512 吸收，`Finalize2b` 依次执行 FillExtra<u128>、`GenNewCLKey`（276 次 haraka256 生成 8832 字节 key）、`verusclhash_sv2_2`、FillExtra<uint64_t>、`haraka512_port_keyed`。
+- CLHash sv2_2 逐条移植：`clmul64` 的 4 位窗口乘法、`_mm_clmulepi64_si128`、`_mm_mulhrs_epi16`（带符号 16 位 `(a*b+0x4000)>>15`）、`_mm_shuffle_epi8`、`pbuf-(((selector&1)<<1)-1)` 取反序缓冲、case 0/4/8/0xc/0x10/0x14/0x18/0x1c 八个分支、`lazyLengthHash(1024,64)` 与 `precompReduction64`。
+- 参考向量的取得办法：把 `verus_clhash.cpp` 的 `verusclhash_sv2_2_loop` 原样抽出，用真实 AES-NI / PCLMUL / SSE4.1 内建函数编译，Haraka 用 `haraka_portable.c`，再按 `CVerusHashV2::Write/Finalize2b` 组装。`verushash_test.go` 的 4 条向量（4/32/80/160 字节）由该 harness 生成，并逐轮比对过 CLHash 的 32 次循环，acc 完全一致。
+- 参考实现里的 portable 版本（`*_emu`）在 gcc -O2 下 `_mm_mulhrs_epi16_emu` 会返回 0（局部数组按不同类型返回属于 UB），用它会算出错误的“向量”。本阶段因此以硬件内建路径为准，并在测试注释里写明。
+- 协议：`-protocol verus`。`mining.notify` 按 `[job_id, prevhash, coinb1, coinb2, merkle[], version, nbits, ntime, clean, sapling_root, solution]` 解析，后两项缺省时 sapling root 全 0、solution 取 27 字节全 0；`mining.set_target` 的 32 字节大端 target 通过 `Job.setTarget` 取高 64 位；头部按 `version(4) prevhash(32) merkle(32) sapling(32) time(4) bits(4) nonce(4) compact-size(solution) solution` 拼装，nonce 固定在偏移 108，总长 140 字节；提交 `[user, job_id, extranonce2, ntime, nonce]`。
+- `bitcoin_stratum_test.go` 的 `TestVerusStratumNotifyAndSubmit` 用假矿池覆盖：11 字段任务、9 字段任务（缺省 sapling/solution）、merkle 计算、sapling 与 solution 落位、target 解析、提交字段与被接受 share 计数。
+- 已知限制：矿池侧 solution 在本实现中保持不变，nonce 空间为 2^32；真实 Verus 矿池（如 pool.verus.io）停留在公开文档描述的字段顺序上，本环境无外网，未能用活池验证 share 被接受，这一步留作手工验收；纯 Go 的 VerusHash 每线程约 150 H/s 量级，不做性能对齐。
+
 ### 阶段 7 验收
 
 - 向量测试通过。
 - 假矿池能下发 Verus 风格任务。
 - 文档写明它与 CryptoNote 池、普通 Bitcoin Stratum 池的差别。
+
+2026-12-20 结果：`TestHaraka`、`TestVerusHash`、`TestVerusStratumNotifyAndSubmit` 通过，`go build ./...`、`go vet ./...`、`go test ./...` 全绿；`-type test -algo verushash` 启动时通过向量自检并持续产出哈希。
 
 ## 阶段 8：yespower 与 yescrypt
 
@@ -420,7 +436,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
 
-阶段 0、阶段 1、阶段 2、阶段 3、阶段 4、阶段 5、阶段 6、阶段 8、阶段 9 已完成，阶段 7 未开始。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–9 全部完成。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -433,6 +449,6 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 4 Argon2 | 完成 | 2026-12-20：用 `golang.org/x/crypto/argon2` 实现 `argon2/chukwa`（t=3、m=512 KiB）、`argon2/chukwav2`（t=4、m=1024 KiB）、`argon2/wrkz`（t=4、m=256 KiB），密码是完整 blob、salt 取前 16 字节，与 xmrig 的 `argon2id_hash_raw_ex` 一致。三条 xmrig 向量通过。 |
 | 5 AstroBWT | 完成 | 2026-12-20：按 xmrig 的 astrobwt_dero 实现 Salsa20 keystream、两段计数排序和 SHA3-256，阶段 1 147253 字节，阶段 2 上限按 key 低 20 位扩展。xmrig 向量 `7e8844f2…` 通过。 |
 | 6 GhostRider | 完成 | 2026-12-20：Bitcoin Stratum 客户端完成（subscribe/authorize/set_difficulty/notify/submit，含 extranonce、coinbase、merkle、80 字节头），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`；难度换算修正为 `0xffff * 2^16 / diff`，并支持 `set_difficulty` 晚到重建任务。GhostRider 哈希完成：15 个 512 位核心哈希（13 个来自 Apache-2.0 的 go-hash 并与 Raptoreum sphlib 逐一对比，JH-512 与 CubeHash-512 按 sphlib 移植到 `hash/jh512.go`、`hash/cubehash512.go`）、6 个 GhostRider CN 变体（`cn/gr-*`，加入 variant 1 tweak 与独立掩码，与 Raptoreum `cn_slow_hash` 六组输出一致）、18 轮索引选择与轮换按 Raptoreum `HashGR()` 实现；整链向量取自 xmrig `test_output_gr`。活池 `pool.us.woolypooly.com:3110` 用有效 RTM 地址完成 authorize，收到 `set_difficulty 0.5` 与连续 `gr` 任务。 |
-| 7 VerusHash | 未开始 | |
+| 7 VerusHash | 完成 | 2026-12-20：`hash/haraka.go`、`hash/verushash.go` 纯 Go 实现 Haraka v2 与 VerusHash 2.2（含 CLHash sv2_2 八个分支），4 条硬件内建参考向量通过（4/32/80/160 字节输入）；参考实现自带的 portable `_emu` 版本在 gcc -O2 下 `_mm_mulhrs_epi16_emu` 返回 0，不能作为向量，因此改用 AES-NI/PCLMUL/SSE4.1 路径并逐轮比对 CLHash 循环。新增 `-protocol verus`：notify 多两个字段（sapling root、solution）、`mining.set_target` 直传 32 字节 target、头部 140 字节且 nonce 在偏移 108、提交 `[user, job_id, extranonce2, ntime, nonce]`。假矿池测试覆盖 11 字段与 9 字段两种任务。活池 share 验收因无外网未做，记入已知限制。 |
 | 8 yespower / yescrypt | 完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty` 与 `yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`，向量全部通过。Sugarchain 活池完成登录与 share 难度校验；Fennec 活池 `fnnc.pool-pay.com:4100` 上 yescryptr16 的 share 收到 `result:true`。期间修正了 Bitcoin Stratum 的 prevhash 字节序与 yescrypt/yespower 的 65536 难度系数。 |
 | 9 KawPow | 完成 | 2026-12-20：`hash/kawpow.go` 纯 Go 移植 KPHash/KPCache 与 libethash 的 cache、DAG item4，四组参考向量（epoch 0 与 epoch 1）通过。参考程序最初越界写坏堆，输出随机，导致调试多花一轮；修好后与 Go 逐位一致。协议按 `rvn.2miners.com:6060` 实测实现：notify 取 `[job_id, header_hash, seed_hash, target, clean, height]`，支持 `mining.set_target` 的 32 字节 target，submit 发送 `[user, job_id, nonce, mix_hash]`，worker 因此改为 8 字节 nonce 并回传 mix hash。假矿池测试与真实池登录（高度 4676600/4676601）均通过，单线程约 70 H/s，文档标注为正确性实现。 |

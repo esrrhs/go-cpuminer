@@ -61,7 +61,7 @@ func NewMiner(server string, algo string, usrname string, password string, threa
 			return nil, err
 		}
 		m.pool = p
-	case "bitcoin":
+	case "bitcoin", "verus":
 		if al == nil {
 			return nil, errors.New("bitcoin stratum requires -algo")
 		}

@@ -58,6 +58,7 @@ const (
 	YESCRYPT_R32   // "yescryptr32"     yescrypt 0.5, N=4096, r=32, "WaviBanana"
 	GR             // "gr"              GhostRider (Raptoreum)
 	KAWPOW_RVN     // "kawpow/rvn"       KawPow (RVN)
+	VERUSHASH      // "verushash"        VerusHash 2.2 (Verus, VRSC)
 	MAX
 )
 
@@ -73,6 +74,7 @@ const (
 	YESPOWER_FAMILY
 	GHOSTRIDER
 	KAWPOW
+	VERUS_HASH
 )
 
 type AlgoName struct {
@@ -163,6 +165,10 @@ var algorithm_names = []AlgoName{
 	{"ghostrider", "gr", GR},
 	{"kawpow", "", KAWPOW_RVN},
 	{"kawpow/rvn", "", KAWPOW_RVN},
+	{"verushash", "verus", VERUSHASH},
+	{"verus", "verus", VERUSHASH},
+	{"vrsc", "", VERUSHASH},
+	{"verushash2.2", "", VERUSHASH},
 	{"cryptonight/ccx", "cn/ccx", CN_CCX},
 	{"cryptonight/conceal", "cn/conceal", CN_CCX},
 	{"cn/gpu", "cn/gpu", CN_GPU},
@@ -216,6 +222,8 @@ func (a *Algorithm) family() int {
 		return GHOSTRIDER
 	case KAWPOW_RVN:
 		return KAWPOW
+	case VERUSHASH:
+		return VERUS_HASH
 	default:
 		return UNKNOWN
 	}
@@ -354,6 +362,8 @@ func (a *Algorithm) hashName() string {
 		return "gr"
 	case KAWPOW_RVN:
 		return "kawpow/rvn"
+	case VERUSHASH:
+		return "verushash"
 	default:
 		return ""
 	}
