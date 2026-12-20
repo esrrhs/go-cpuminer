@@ -44,6 +44,8 @@ const (
 	YESPOWER_WAVI  // "yespower-wavi"    yespower 0.5, N=4096, r=32 (WaviBanana)
 	YESPOWER_BSTY  // "yespower-bsty"    yespower 0.5, N=2048, r=8 (input as personalization)
 	YESPOWER_SUGAR // "yespower-sugar"  yespower 1.0, N=2048, r=32 (Sugarchain)
+	YESPOWER_TIDE  // "yespower-tide"   yespower 1.0, N=2048, r=8 (Tidecoin)
+	YESPOWER_R16   // "yespower-r16"    yespower 1.0, N=4096, r=16 (Yenten)
 	KAWPOW_RVN     // "kawpow/rvn"       KawPow (RVN)
 	MAX
 )
@@ -134,6 +136,8 @@ var algorithm_names = []AlgoName{
 	{"yespower-wavi", "yespower-wavi", YESPOWER_WAVI},
 	{"yespower-bsty", "yespower-bsty", YESPOWER_BSTY},
 	{"yespower-sugar", "yespower-sugar", YESPOWER_SUGAR},
+	{"yespower-tide", "yespower-tide", YESPOWER_TIDE},
+	{"yespower-r16", "yespower-r16", YESPOWER_R16},
 	{"kawpow", "", KAWPOW_RVN},
 	{"kawpow/rvn", "", KAWPOW_RVN},
 	{"cryptonight/ccx", "cn/ccx", CN_CCX},
@@ -175,7 +179,7 @@ func (a *Algorithm) family() int {
 		return ARGON2
 	case ASTROBWT_DERO:
 		return ASTROBWT
-	case YESPOWER, YESPOWER_CRY, YESPOWER_JAG, YESPOWER_WAVI, YESPOWER_BSTY, YESPOWER_SUGAR:
+	case YESPOWER, YESPOWER_CRY, YESPOWER_JAG, YESPOWER_WAVI, YESPOWER_BSTY, YESPOWER_SUGAR, YESPOWER_TIDE, YESPOWER_R16:
 		return YESPOWER_FAMILY
 	case KAWPOW_RVN:
 		return KAWPOW
@@ -276,6 +280,10 @@ func (a *Algorithm) hashName() string {
 		return "yespower-bsty"
 	case YESPOWER_SUGAR:
 		return "yespower-sugar"
+	case YESPOWER_TIDE:
+		return "yespower-tide"
+	case YESPOWER_R16:
+		return "yespower-r16"
 	case KAWPOW_RVN:
 		return "kawpow/rvn"
 	default:

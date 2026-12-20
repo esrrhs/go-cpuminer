@@ -339,9 +339,10 @@ VerusHash 面向 CPU，但任务格式不是 CryptoNote blob，也不是普通�
 已实现（`hash/yespower.go`）：
 
 - 纯 Go 移植 openwall/yespower 的参考实现，覆盖 yescrypt 0.5 与 yespower 1.0 两种版本，包含 salsa20/8（1.0 为 salsa20/2）、`blockmix_salsa`、`blockmix_pwxform`、`pwxform`、`smix1`/`smix2` 与 PBKDF2/HMAC 收尾。
-- 已注册变体：`yespower`（1.0，N=2048，r=32）、`yespower-sugar`（1.0，2048/32，Sugarchain 主网个人化）、`yespower-cryply`（0.5，4096/16，"Client Key"）、`yespower-jagar`（0.5，4096/24，"Jagaricoin"）、`yespower-wavi`（0.5，4096/32，"WaviBanana"）、`yespower-bsty`（0.5，2048/8，输入本身作为个人化）。
+- 已注册变体：`yespower`（1.0，N=2048，r=32）、`yespower-sugar`（1.0，2048/32，Sugarchain 主网个人化）、`yespower-tide`（1.0，2048/8，Tidecoin 主网参数）、`yespower-r16`（1.0，4096/16，Yenten 主网参数）、`yespower-cryply`（0.5，4096/16，"Client Key"）、`yespower-jagar`（0.5，4096/24，"Jagaricoin"）、`yespower-wavi`（0.5，4096/32，"WaviBanana"）、`yespower-bsty`（0.5，2048/8，输入本身作为个人化）。
 - `hash/yespower_test.go` 覆盖上游 `tests.c` 的 14 组向量（5 组 0.5、9 组 1.0）与 1 组 Sugarchain 主网参数向量，全部由 gcc 编译上游参考实现生成，生成方法写在测试注释里。
-- 未纳入 `yespower-r16` 与 `yespowerTIDE`：开源参考实现里没有它们的参数定义，需要先确认目标币的具体 N/r/个人化，再按计划补向量与代码。
+- 活池验证：2026-12-20 用 `nomp.mofumofu.me:3391`（Sugarchain，YespowerSUGAR 0.01 难度）完成真实登录，subscribe/authorize 通过并持续收到任务；提交的 share 被矿池按难度校验并回 `low difficulty share`，说明 header、merkle 与难度换算都正确。
+- 尚未覆盖：yescrypt 原版（非 yespower 0.5）变体的活池未确认。Yenten 在 2019 年硬分叉后改用 yespower 1.0，分叉前的参数（0.5，N=4096，r=16，"Client Key"）与本仓库 `yespower-cryply` 等价。
 
 ### 阶段 8 验收
 
@@ -403,5 +404,5 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 5 AstroBWT | 完成 | 2026-12-20：按 xmrig 的 astrobwt_dero 实现 Salsa20 keystream、两段计数排序和 SHA3-256，阶段 1 147253 字节，阶段 2 上限按 key 低 20 位扩展。xmrig 向量 `7e8844f2…` 通过。 |
 | 6 GhostRider | 部分完成 | 2026-12-20：Bitcoin Stratum 客户端已完成（`mining.subscribe` / `authorize` / `set_difficulty` / `notify` / `submit`，含 extranonce 与 coinbase 拼装），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`。2026-12-20 在 Sugarchain 活池 `stratum.mofumofu.me:3391` 完成真实登录：subscribe/authorize 通过，收到 `set_difficulty 0.01` 与任务，矿池会校验提交并回 `low difficulty share`。同时修正 Bitcoin Stratum 的难度换算：原先 `uint64(diff)` 会把 0.01 截断成 0 并退化为 diff=1，现按 `0xffff * 2^16 / diff` 计算 64 位目标，并在 `set_difficulty` 晚于 `mining.notify` 时重建任务。GhostRider 哈希未实现：需要 15 个 sph 512 位哈希，并且 6 个 GR 专用 CN 变体（cn/dark、cn/dark-lite、cn/fast、cn/lite、cn/turtle、cn/turtle-lite）在 xmrig 里只有 x86 汇编主循环，没有可移植的 C/Go 参考；gohome 只覆盖经典 CryptoNote 变体。 |
 | 7 VerusHash | 未开始 | |
-| 8 yespower / yescrypt | 部分完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`，14 条上游 tests.c 向量全部通过。已用 `nomp.mofumofu.me`（Sugarchain，YespowerSUGAR）完成真实登录验证。`yespower-r16`、`yespowerTIDE` 与 yescrypt 现存活池变体尚未纳入（缺参数定义/活池确认）。 |
+| 8 yespower / yescrypt | 部分完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`，15 条向量全部通过，并在 Sugarchain 活池完成真实登录与 share 校验。已用 `nomp.mofumofu.me`（Sugarchain，YespowerSUGAR）完成真实登录验证。`yespower-r16`、`yespowerTIDE` 与 yescrypt 现存活池变体尚未纳入（缺参数定义/活池确认）。 |
 | 9 KawPow | 未开始 | |

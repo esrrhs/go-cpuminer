@@ -42,6 +42,11 @@ var yespowerVariants = map[string]yespowerVariant{
 	"yespower-bsty":   {version: yespower05, n: 2048, r: 8, persFromInput: true},
 	// Sugarchain (SUGAR) mainnet parameters, see its src/primitives/block.cpp.
 	"yespower-sugar": {version: yespower10, n: 2048, r: 32, pers: []byte("Satoshi Nakamoto 31/Oct/2008 Proof-of-work is essentially one-CPU-one-vote")},
+	// Tidecoin mainnet parameters, see its src/crypto/yespower/tidecoin_pow.cpp.
+	"yespower-tide": {version: yespower10, n: 2048, r: 8},
+	// Yenten mainnet parameters after the 2019 fork, see its
+	// src/primitives/block.cpp (yespower 1.0, N=4096, r=16, no personalization).
+	"yespower-r16": {version: yespower10, n: 4096, r: 16},
 }
 
 const (
