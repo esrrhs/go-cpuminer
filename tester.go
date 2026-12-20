@@ -71,7 +71,7 @@ func (t *Tester) Run() {
 		currentJobNonces := wj.nonce0()
 
 		algo := job.algorithm.supportAlgoName()
-		sum := cy.Sum(wj.blob()[0:job.size], algo, job.height, job.seed)
+		sum := cy.Sum(wj.blob()[0:job.size], algo, job.height, hash.TestKey)
 
 		if !wj.nextRound(kReserveCount, 1) {
 			break

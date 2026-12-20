@@ -32,7 +32,7 @@ func BenchmarkSum(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				cy.Sum(input, name, 0, nil)
+				cy.Sum(input, name, 0, hash.TestKey)
 			}
 		})
 	}

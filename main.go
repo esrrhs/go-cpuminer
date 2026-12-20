@@ -13,6 +13,8 @@ import (
 
 	"github.com/esrrhs/gohome/common"
 	"github.com/esrrhs/gohome/loggo"
+
+	"github.com/esrrhs/go-cpuminer/hash"
 )
 
 type Runner interface {
@@ -25,13 +27,14 @@ func main() {
 	defer common.CrashLog()
 
 	ty := flag.String("type", "miner", "miner/benchmark/test")
-	algo := flag.String("algo", "cn-heavy/xhv", "algo name")
-	username := flag.String("user", "hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG", "username")
+	algo := flag.String("algo", "rx/0", "algo name")
+	username := flag.String("user", "", "username")
 	password := flag.String("pass", "x", "password")
-	server := flag.String("server", "pool.hashvault.pro:80", "pool server addr")
+	server := flag.String("server", "pool.supportxmr.com:3333", "pool server addr")
 	thread := flag.Int("thread", 1, "thread num")
 	tlsOn := flag.Bool("tls", false, "connect to the pool with TLS")
 	tlsSkipVerify := flag.Bool("tls-skip-verify", false, "skip TLS certificate verification")
+	rxLight := flag.Bool("rx-light", false, "use RandomX light mode instead of the full dataset")
 
 	nolog := flag.Int("nolog", 0, "write log file")
 	noprint := flag.Int("noprint", 0, "print stdout")
@@ -61,6 +64,8 @@ func main() {
 		NoPrint:   *noprint > 0,
 	})
 	loggo.Info("start... (%s)", GetVersionInfo())
+
+	hash.SetRandomXLight(*rxLight)
 
 	if *profile > 0 {
 		go http.ListenAndServe("0.0.0.0:"+strconv.Itoa(*profile), nil)

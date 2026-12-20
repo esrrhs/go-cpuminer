@@ -27,6 +27,10 @@ type Miner struct {
 func NewMiner(server string, algo string, usrname string, password string, thread int, tlsOn bool, tlsSkipVerify bool) (*Miner, error) {
 	m := &Miner{}
 
+	if usrname == "" {
+		return nil, errors.New("miner requires -user wallet address")
+	}
+
 	var al *Algorithm
 	if algo != "" {
 		al = NewAlgorithm(algo)
@@ -110,6 +114,12 @@ func (m *Miner) dispatch() {
 	for {
 		select {
 		case j := <-m.jobs:
+			if j.algorithm != nil && j.algorithm.family() == RANDOM_X {
+				if err := hash.Prepare(j.algorithm.hashName(), j.seed); err != nil {
+					loggo.Error("Miner prepare algo=%v fail %v", j.algorithm.name(), err)
+					continue
+				}
+			}
 			seq := addNonceSequence()
 			non := &Nonce{}
 			for _, w := range m.workers {

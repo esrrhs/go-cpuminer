@@ -7,10 +7,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -176,6 +178,23 @@ func TestFakePoolLoginAndSubmit(t *testing.T) {
 	}
 }
 
+func TestSubmitResponseStringOK(t *testing.T) {
+	stat := &Stat{}
+	s := &Stratum{stat: stat, jobs: make(chan *Job, 1), rpcid: "miner-1"}
+	s.submits.Store(7, &JobResult{job: &Job{id: "job-1"}, submit: time.Now()})
+
+	var rsp JSONRpcRsp
+	if err := json.Unmarshal([]byte(`{"id":7,"jsonrpc":"2.0","error":null,"result":"OK"}`), &rsp); err != nil {
+		t.Fatal(err)
+	}
+	if !s.handleRsp(rsp) {
+		t.Fatal("string result should be handled")
+	}
+	if got := atomic.LoadUint32(&stat.submitJobOK); got != 1 {
+		t.Fatalf("submitJobOK = %d, want 1", got)
+	}
+}
+
 func TestParseJobRequiresRandomXSeed(t *testing.T) {
 	s := &Stratum{alg: NewAlgorithm("rx/0"), jobs: make(chan *Job, 1), stat: &Stat{}, rpcid: "miner-1"}
 	job := &JobReplyData{JobId: "job-1", Blob: TEST_BLOB, Target: TEST_TARGET, Algo: "rx/0"}
@@ -184,13 +203,17 @@ func TestParseJobRequiresRandomXSeed(t *testing.T) {
 	}
 
 	job.SeedHash = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-	if s.parseJob(job) {
-		t.Fatal("unsupported RandomX job should still be dropped")
+	if !s.parseJob(job) {
+		t.Fatal("RandomX job with seed_hash should be accepted")
+	}
+	got := <-s.jobs
+	if got.algorithm.supportAlgoName() != "rx/0" || len(got.seed) != kMaxSeedSize {
+		t.Fatalf("job algo=%v seed=%x", got.algorithm.name(), got.seed)
 	}
 }
 
 func TestFakePoolRejectsUnsupportedAlgo(t *testing.T) {
-	pool := startFakePool(t, "rx/0", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", false)
+	pool := startFakePool(t, "cn/ccx", "", false)
 	jobs := make(chan *Job, 2)
 	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false)
 	if err != nil || s == nil {
@@ -203,7 +226,7 @@ func TestFakePoolRejectsUnsupportedAlgo(t *testing.T) {
 	}
 }
 
-func TestFakePoolRandomXJobKeepsSeedThenDrops(t *testing.T) {
+func TestFakePoolRandomXJobKeepsSeed(t *testing.T) {
 	seed := "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	pool := startFakePool(t, "rx/0", seed, false)
 	jobs := make(chan *Job, 2)
@@ -211,10 +234,12 @@ func TestFakePoolRandomXJobKeepsSeedThenDrops(t *testing.T) {
 	if err != nil || s == nil {
 		t.Fatalf("stratum: %v %v", s, err)
 	}
-	select {
-	case job := <-jobs:
-		t.Fatalf("rx/0 job should be dropped until RandomX is implemented, got seed %x", job.seed)
-	case <-time.After(500 * time.Millisecond):
+	job := waitJob(t, jobs)
+	if job.algorithm.supportAlgoName() != "rx/0" {
+		t.Fatalf("algo = %v", job.algorithm.name())
+	}
+	if hex.EncodeToString(job.seed) != seed {
+		t.Fatalf("seed = %x, want %s", job.seed, seed)
 	}
 }
 

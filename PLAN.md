@@ -18,11 +18,13 @@
 
 ## 现状
 
-阶段 0 已完成，提交 `2dcec3d`。后续从阶段 1 开始。
+阶段 0 已完成，提交 `2dcec3d`；阶段 1 已完成。后续从阶段 2 开始。
 
-当前真正能计算的算法仍只有经典 CryptoNight。`gohome` 的 `crypto/cryptonight` 继续负责这 18 个变体：
+当前能计算的算法：
 
-`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
+- 经典 CryptoNight 的 18 个变体，由 `gohome` 的 `crypto/cryptonight` 负责：
+  `cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
+- `rx/0`，本仓库基于 `git.gammaspectra.live/P2Pool/go-randomx/v5` 实现，走 CryptoNote Stratum。
 
 阶段 0 已经落地的底座：
 
@@ -32,10 +34,18 @@
 - `-tls`、`stratum+ssl://`、`stratum+tcp://`、`-tls-skip-verify`。
 - 本地假矿池测试。`kMaxBlobSize` 已放大到 4096。nonce 偏移可按任务覆盖。
 
+阶段 1 已经落地的能力：
+
+- `hash/randomx.go`：进程内按 `(algo, seed, 模式)` 复用 cache 与 dataset，每个 worker 的 `Hasher` 持有自己的 VM 并共享只读 dataset。
+- 默认 full 模式。dataset 分配失败或显式 `-rx-light` 时降到 light，并在日志中说明。
+- `Miner.dispatch` 在把任务发给 worker 之前调用 `hash.Prepare`，seed 切换时先建好新 dataset。
+- `benchmark` 与 `test` 使用固定 key `"test key 000"`；`hash.Test("rx/0")` 跑 RandomX 官方向量。
+- 默认参数改为 `-algo rx/0`、`-server pool.supportxmr.com:3333`，`-user` 留空且 miner 模式报错退出。
+
 `algo.go` 已经能解析、但哈希尚未实现的算法：
 
 - `cn/ccx`
-- `rx/0`、`rx/wow`、`rx/arq`、`rx/sfx`、`rx/keva`
+- `rx/wow`、`rx/arq`、`rx/sfx`、`rx/keva`
 - `argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`
 - `astrobwt`
 - `kawpow`
@@ -43,13 +53,14 @@
 仍待后续阶段处理的协议和默认值：
 
 - CryptoNote Stratum 已可用，Bitcoin Stratum 尚未实现。
-- RandomX 任务的 `seed_hash` 已解析进 `Job.seed`，但还没有 RandomX 哈希去使用它。
 - KawPow 的 nonce 偏移已经按 8 字节预留，但没有哈希，也没有对应的矿池协议。
-- 默认参数仍是 `-algo cn-heavy/xhv`、`-server pool.hashvault.pro:80` 和旧 Haven 地址。该端口现在对 Haven 地址也会下发 Monero 的 `rx/0` 任务。阶段 1 改掉这些默认值。
+- 其余 RandomX 变体只差参数与向量，阶段 3 处理。
 
 2026-12-20 的现场结果：
 
 - `pool.hashvault.pro:80` 和 `pool.supportxmr.com:3333` 返回 `rx/0` 任务，并带 `seed_hash`。
+- 阶段 1 实测 `pool.supportxmr.com:3333`：登录后持续下发 `randomx/0` 任务，height 3831967，diff 75000；`:3333` 的 keepalive 与 submit 应答是字符串（`"KEEPALIVED"` / `"OK"`），客户端已按非对象结果处理。
+- full 模式在本机 2 线程约 230 H/s；dataset 构建约 1 分钟。
 - `blo.pool-pay.com:3393` 返回 `cn-heavy/xhv` 任务。这是现有算法里确认还能拿到任务的公开池。
 - `conceal.pool-pay.com:5200`、`ryo.pool-pay.com:5900`、`upx.pool-pay.com:3483` 仍按 CryptoNote 协议应答，算法分别是 `cn/gpu`、`cn/gpu`、`cn/upx2`。
 - `zephyr.herominers.com:1123`、`qrl.herominers.com:1166` 按 CryptoNote `login` 应答。
@@ -369,14 +380,14 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
 
-阶段 0 已完成。后续执行从阶段 1 开始。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0、阶段 1 已完成。后续执行从阶段 2 开始。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
 | 阶段 | 状态 | 记录 |
 | --- | --- | --- |
 | 0 底座 | 完成 | 2026-12-20：本地哈希入口、任务校验、TLS 和假矿池已落地。`go test ./...` 通过。HashVault `:80` 明文登录返回 `rx/0`；`:443` 为自签证书，默认校验失败，打开跳过校验后登录成功并返回 `rx/0`。`blo.pool-pay.com:3393` 仍返回 `cn-heavy/xhv`。 |
-| 1 `rx/0` | 未开始 | |
+| 1 `rx/0` | 完成 | 2026-12-20：`hash/randomx.go` 接入 go-randomx/v5，5 条官方向量通过；full 与 light 结果一致，full dataset 本地跑过一次。`pool.supportxmr.com:3333` 登录后持续收到 `randomx/0` 任务并开始计算，2 线程约 230 H/s。新增 `-rx-light`，默认参数改为 `rx/0` 和 supportxmr。 |
 | 2 CryptoNight 扩展 | 未开始 | |
 | 3 RandomX 变体 | 未开始 | |
 | 4 Argon2 | 未开始 | |

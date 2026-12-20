@@ -60,7 +60,7 @@ func (b *Benchmark) Run() {
 			start := time.Now()
 			n := 0
 			for !b.exit {
-				cy.Sum(input, name, 0, nil)
+				cy.Sum(input, name, 0, hash.TestKey)
 				n++
 				if time.Since(start) >= 8*time.Second {
 					break

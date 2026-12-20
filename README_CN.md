@@ -14,8 +14,9 @@
 ## 特性
 
 - 纯 Go 实现，可编译到 Go 支持的任意平台
-- 算法：`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
+- 算法：`rx/0`（RandomX）、`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
 - 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS
+- RandomX 默认使用 256 MiB cache 和约 2 GiB dataset；`-rx-light` 跳过 dataset，速度会明显变慢
 - 矿池下发尚未实现的算法时直接拒绝任务，不会用错误哈希去提交
 
 ## 编译
@@ -36,13 +37,14 @@ go build
 | --- | --- | --- |
 | `-v`、`-version` | | 打印版本、git commit、分支和编译时间 |
 | `-type` | `miner` | `miner` / `benchmark` / `test` |
-| `-algo` | `cn-heavy/xhv` | 算法名称 |
-| `-server` | `pool.hashvault.pro:80` | 矿池地址 |
-| `-user` | | 钱包 / 用户名 |
+| `-algo` | `rx/0` | 算法名称 |
+| `-server` | `pool.supportxmr.com:3333` | 矿池地址 |
+| `-user` | | 钱包 / 用户名；miner 模式必填 |
 | `-pass` | `x` | 密码 |
 | `-thread` | `1` | 工作线程数 |
 | `-tls` | `false` | 使用 TLS 连接；`stratum+ssl://` 也会启用 TLS |
 | `-tls-skip-verify` | `false` | 跳过 TLS 证书校验；HashVault `:443` 这类自签证书矿池需要打开 |
+| `-rx-light` | `false` | RandomX light 模式：不建 dataset，速度明显变慢 |
 | `-nolog` | `0` | `>0` 时不写日志文件 |
 | `-noprint` | `0` | `>0` 时不输出到 stdout |
 | `-loglevel` | `info` | 日志级别 |
@@ -50,30 +52,43 @@ go build
 | `-cpuprofile` | | CPU profile 文件 |
 | `-memprofile` | | 内存 profile 文件 |
 
-### Hashvault Haven 挖矿
+### Monero（RandomX）
 
 ```
-./go-cpuminer -server pool.hashvault.pro:80 -user hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG -pass x -algo cn-heavy/xhv
+./go-cpuminer -server pool.supportxmr.com:3333 -user <你的门罗钱包地址> -pass x -algo rx/0
 ```
 
-### Herominers Haven 挖矿
+第一个任务会构建 RandomX dataset，耗时较长并占用约 2 GiB 内存。分配失败时 miner 会自动退到 light 模式并写日志。需要强制 light 模式时：
 
 ```
-./go-cpuminer -server hk.haven.herominers.com:10450 -user hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG -pass x -algo cn-heavy/xhv
+./go-cpuminer -server pool.supportxmr.com:3333 -user <你的门罗钱包地址> -pass x -algo rx/0 -rx-light
+```
+
+HashVault 的 `:443` 使用自签证书：
+
+```
+./go-cpuminer -server pool.hashvault.pro:443 -user <你的门罗钱包地址> -pass x -algo rx/0 -tls -tls-skip-verify
+```
+
+### CryptoNight（Haven）
+
+```
+./go-cpuminer -server blo.pool-pay.com:3393 -user <你的 Haven 钱包地址> -pass x -algo cn-heavy/xhv
 ```
 
 ### 性能测试 / 挖矿测试
 
 ```
+./go-cpuminer -type benchmark -algo rx/0
 ./go-cpuminer -type benchmark -algo cn-heavy/xhv
 ./go-cpuminer -type benchmark -algo all
-./go-cpuminer -type test -algo cn-heavy/xhv
+./go-cpuminer -type test -algo rx/0
 ```
 
 ### Docker
 
 ```
-docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpuminer -server pool.hashvault.pro:80 -user hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG -pass x -algo cn-heavy/xhv
+docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpuminer -server pool.supportxmr.com:3333 -user <你的门罗钱包地址> -pass x -algo rx/0
 ```
 
 ## 性能

@@ -125,12 +125,15 @@ func TestAlgorithmFamily(t *testing.T) {
 }
 
 func TestUnsupportedAlgosHaveNoHashName(t *testing.T) {
-	unsupported := []int{CN_CCX, RX_0, RX_WOW, RX_ARQ, RX_SFX, RX_KEVA, AR2_CHUKWA, AR2_CHUKWA_V2, AR2_WRKZ, ASTROBWT_DERO, KAWPOW_RVN}
+	unsupported := []int{CN_CCX, RX_WOW, RX_ARQ, RX_SFX, RX_KEVA, AR2_CHUKWA, AR2_CHUKWA_V2, AR2_WRKZ, ASTROBWT_DERO, KAWPOW_RVN}
 	for _, id := range unsupported {
 		a := &Algorithm{id: id}
 		if name := a.supportAlgoName(); name != "" {
 			t.Errorf("id %d unexpectedly supported as %q", id, name)
 		}
+	}
+	if name := (&Algorithm{id: RX_0}).supportAlgoName(); name != "rx/0" {
+		t.Errorf("rx/0 supportAlgoName = %q, want rx/0", name)
 	}
 }
 
@@ -151,7 +154,7 @@ func TestNewBenchmarkInvalid(t *testing.T) {
 	if _, err := NewBenchmark("not-a-real-algo"); err == nil {
 		t.Fatal("expected error")
 	}
-	if _, err := NewBenchmark("rx/0"); err == nil {
+	if _, err := NewBenchmark("cn/ccx"); err == nil {
 		t.Fatal("expected unsupported algo error")
 	}
 }
@@ -160,7 +163,7 @@ func TestNewTester(t *testing.T) {
 	if _, err := NewTester("not-a-real-algo"); err == nil {
 		t.Fatal("expected error")
 	}
-	if _, err := NewTester("rx/0"); err == nil {
+	if _, err := NewTester("cn/ccx"); err == nil {
 		t.Fatal("expected unsupported algo error")
 	}
 }

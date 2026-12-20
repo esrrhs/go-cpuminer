@@ -16,8 +16,9 @@ CPU miner written in pure Go.
 ## Features
 
 - Pure Go, builds on any platform Go supports
-- Algorithms: `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`
+- Algorithms: `rx/0` (RandomX), `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`
 - Stratum 2.0 over plain TCP or TLS
+- RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
 - Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
 ## Build
@@ -38,13 +39,14 @@ Cross-compile all platforms and zip artifacts:
 | --- | --- | --- |
 | `-v`, `-version` | | print version, git commit, branch, and build time |
 | `-type` | `miner` | `miner` / `benchmark` / `test` |
-| `-algo` | `cn-heavy/xhv` | algorithm name |
-| `-server` | `pool.hashvault.pro:80` | pool address |
-| `-user` | | wallet / username |
+| `-algo` | `rx/0` | algorithm name |
+| `-server` | `pool.supportxmr.com:3333` | pool address |
+| `-user` | | wallet / username; required in miner mode |
 | `-pass` | `x` | password |
 | `-thread` | `1` | worker threads |
 | `-tls` | `false` | connect with TLS; `stratum+ssl://` also enables TLS |
 | `-tls-skip-verify` | `false` | skip TLS certificate verification; needed for self-signed pools such as HashVault `:443` |
+| `-rx-light` | `false` | RandomX light mode: no dataset, much slower |
 | `-nolog` | `0` | `>0` disables log file |
 | `-noprint` | `0` | `>0` disables stdout |
 | `-loglevel` | `info` | log level |
@@ -52,35 +54,48 @@ Cross-compile all platforms and zip artifacts:
 | `-cpuprofile` | | CPU profile file |
 | `-memprofile` | | heap profile file |
 
-### Hashvault Haven
+### Monero (RandomX)
 
 ```
-./go-cpuminer -server pool.hashvault.pro:80 -user hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG -pass x -algo cn-heavy/xhv
+./go-cpuminer -server pool.supportxmr.com:3333 -user <your-monero-wallet> -pass x -algo rx/0
 ```
 
-### Herominers Haven
+The first job builds the RandomX dataset, which takes a while and uses about 2 GiB of memory. If the dataset cannot be allocated the miner falls back to light mode and says so in the log. To force light mode:
 
 ```
-./go-cpuminer -server hk.haven.herominers.com:10450 -user hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG -pass x -algo cn-heavy/xhv
+./go-cpuminer -server pool.supportxmr.com:3333 -user <your-monero-wallet> -pass x -algo rx/0 -rx-light
+```
+
+HashVault on `:443` uses a self-signed certificate:
+
+```
+./go-cpuminer -server pool.hashvault.pro:443 -user <your-monero-wallet> -pass x -algo rx/0 -tls -tls-skip-verify
+```
+
+### CryptoNight (Haven)
+
+```
+./go-cpuminer -server blo.pool-pay.com:3393 -user <your-haven-wallet> -pass x -algo cn-heavy/xhv
 ```
 
 ### Benchmark / test
 
 ```
+./go-cpuminer -type benchmark -algo rx/0
 ./go-cpuminer -type benchmark -algo cn-heavy/xhv
 ./go-cpuminer -type benchmark -algo all
-./go-cpuminer -type test -algo cn-heavy/xhv
+./go-cpuminer -type test -algo rx/0
 ```
 
 ### Docker
 
 ```
-docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpuminer -server pool.hashvault.pro:80 -user hvxxwtgSqXaH9AZYYed9NbijK8hydEVtpb2k8SLv39ZrQxHacwP8QeeYriNunavkRf5fYbdf6BPj6g7yGmh2kS2i4toHRp4pdG -pass x -algo cn-heavy/xhv
+docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpuminer -server pool.supportxmr.com:3333 -user <your-monero-wallet> -pass x -algo rx/0
 ```
 
 ## Performance
 
-Single-thread hashrate vs [xmrig](https://github.com/xmrig/xmrig) 6.26.0 on Windows amd64, Intel Core i7-6700K @ 4.00GHz. Both miners used 1 thread; xmrig was run with `--no-huge-pages`. Reproduce the go-cpuminer column with `./go-cpuminer -type benchmark -algo all`.
+Single-thread hashrate vs [xmrig](https://github.com/xmrig/xmrig) 6.26.0 on Windows amd64, Intel Core i7-6700K @ 4.00GHz. Both miners used 1 thread; xmrig was run with `--no-huge-pages`. Reproduce the go-cpuminer column with `./go-cpuminer -type benchmark -algo all`. RandomX is not in this table; measure it with `-type benchmark -algo rx/0`.
 
 | Algorithm | xmrig (H/s) | go-cpuminer (H/s) | go / xmrig |
 | --- | ---: | ---: | ---: |
