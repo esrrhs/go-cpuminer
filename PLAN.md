@@ -25,6 +25,7 @@
 - 经典 CryptoNight 的 18 个变体，由 `gohome` 的 `crypto/cryptonight` 负责：
   `cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
 - 本仓库实现的 CryptoNight 扩展：`cn/ccx`、`cn/upx2`、`cn/gpu`
+- Argon2id 家族：`argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`
 - `rx/0`、`rx/wow`，本仓库基于 `git.gammaspectra.live/P2Pool/go-randomx/v5` 实现，走 CryptoNote Stratum。
 
 阶段 0 已经落地的底座：
@@ -46,7 +47,6 @@
 `algo.go` 已经能解析、但哈希尚未实现的算法：
 
 - `rx/arq`、`rx/sfx`、`rx/keva`（缺少参考向量）
-- `argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`
 - `astrobwt`
 - `kawpow`
 
@@ -380,7 +380,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
 
-阶段 0、阶段 1、阶段 2 已完成。后续执行从阶段 3 开始。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0、阶段 1、阶段 2、阶段 4 已完成，阶段 3 部分完成。后续按阶段 3（补参考向量）和阶段 5 起继续。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -390,7 +390,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 1 `rx/0` | 完成 | 2026-12-20：`hash/randomx.go` 接入 go-randomx/v5，5 条官方向量通过；full 与 light 结果一致，full dataset 本地跑过一次。`pool.supportxmr.com:3333` 登录后持续收到 `randomx/0` 任务并开始计算，2 线程约 230 H/s。新增 `-rx-light`，默认参数改为 `rx/0` 和 supportxmr。 |
 | 2 CryptoNight 扩展 | 完成 | 2026-12-20：`cn/ccx`、`cn/upx2`、`cn/gpu` 在本仓库实现，均通过 xmrig 官方向量（`b3a16786…`、`aabbb8ed…`、`e55cb23e…`）。`cn/ccx` 是 cn/0 加浮点 tweak（0x40000 轮），`cn/upx2` 是变体 2 加反向 shuffle（128 KiB、0x4000 轮），`cn/gpu` 用 keccak 展开、float32 主循环和 heavy implode。Kryptokrona 官方文档写明其共识算法是 CryptoNight Lite v1，也就是已有的 `cn-lite/1`，没有新增专用哈希。 |
 | 3 RandomX 变体 | 部分完成 | 2026-12-20：`rx/wow` 接入 go-randomx 的 `VMConfigWOW`，3 条 RandomWOW 向量通过。`rx/arq`、`rx/sfx`、`rx/keva` 的 VM 参数可以照 xmrig 的 rxconfig 拼出来，但目前没有可核对的参考向量；按本文的规则不提交未经向量验证的哈希，留待补充向量后再做。 |
-| 4 Argon2 | 未开始 | |
+| 4 Argon2 | 完成 | 2026-12-20：用 `golang.org/x/crypto/argon2` 实现 `argon2/chukwa`（t=3、m=512 KiB）、`argon2/chukwav2`（t=4、m=1024 KiB）、`argon2/wrkz`（t=4、m=256 KiB），密码是完整 blob、salt 取前 16 字节，与 xmrig 的 `argon2id_hash_raw_ex` 一致。三条 xmrig 向量通过。 |
 | 5 AstroBWT | 未开始 | |
 | 6 GhostRider | 未开始 | |
 | 7 VerusHash | 未开始 | |

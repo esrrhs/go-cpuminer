@@ -213,7 +213,7 @@ func TestParseJobRequiresRandomXSeed(t *testing.T) {
 }
 
 func TestFakePoolRejectsUnsupportedAlgo(t *testing.T) {
-	pool := startFakePool(t, "argon2/chukwa", "", false)
+	pool := startFakePool(t, "astrobwt", "", false)
 	jobs := make(chan *Job, 2)
 	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false)
 	if err != nil || s == nil {
