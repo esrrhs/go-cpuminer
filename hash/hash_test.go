@@ -21,8 +21,14 @@ func TestSupportedMatchesAlgo(t *testing.T) {
 	if !Supported("rx/wow") || !Test("rx/wow") {
 		t.Fatal("rx/wow should be supported by the RandomX implementation")
 	}
-	if Supported("rx/arq") || Test("rx/arq") {
-		t.Fatal("rx/arq should stay unsupported until it has reference vectors")
+	if !Supported("rx/arq") || !Test("rx/arq") {
+		t.Fatal("rx/arq should be supported by the RandomX implementation")
+	}
+	if !Supported("rx/sfx") || !Test("rx/sfx") {
+		t.Fatal("rx/sfx should be supported by the RandomX implementation")
+	}
+	if !Supported("rx/keva") || !Test("rx/keva") {
+		t.Fatal("rx/keva should be supported by the RandomX implementation")
 	}
 	if !Supported("argon2/chukwa") || !Test("argon2/chukwa") {
 		t.Fatal("argon2/chukwa should be supported")
@@ -42,8 +48,8 @@ func TestSumCryptoNight(t *testing.T) {
 	if len(out) != 32 {
 		t.Fatalf("hash len = %d", len(out))
 	}
-	if h.Sum(input, "rx/arq", 0, nil) != nil {
-		t.Fatal("unsupported algo should return nil")
+	if got := h.Sum(input, "rx/arq", 0, TestKey); len(got) != 32 {
+		t.Fatalf("rx/arq hash len = %d", len(got))
 	}
 	if h.Sum(input, "rx/0", 0, nil) != nil {
 		t.Fatal("randomx without seed should return nil")

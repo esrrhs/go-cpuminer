@@ -18,7 +18,7 @@
 
 ## 现状
 
-阶段 0 提交 `2dcec3d`；阶段 1、2、4、5、6 已完成，阶段 3、8 部分完成。后续继续补阶段 3 的向量与阶段 8 的 yescrypt，再进入阶段 7、9。
+阶段 0 提交 `2dcec3d`；阶段 1、2、3、4、5、6 已完成，阶段 8 部分完成。后续补阶段 8 的 yescrypt，再进入阶段 7、9。
 
 当前能计算的算法：
 
@@ -402,7 +402,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
 
-阶段 0、阶段 1、阶段 2、阶段 4、阶段 5、阶段 6 已完成，阶段 3、阶段 8 部分完成。后续继续补阶段 3 的 arq/sfx/keva 向量与阶段 8 的 yescrypt 变体，再进入阶段 7、9。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0、阶段 1、阶段 2、阶段 3、阶段 4、阶段 5、阶段 6 已完成，阶段 8 部分完成。后续补阶段 8 的 yescrypt 变体，再进入阶段 7、9。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -411,7 +411,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 0 底座 | 完成 | 2026-12-20：本地哈希入口、任务校验、TLS 和假矿池已落地。`go test ./...` 通过。HashVault `:80` 明文登录返回 `rx/0`；`:443` 为自签证书，默认校验失败，打开跳过校验后登录成功并返回 `rx/0`。`blo.pool-pay.com:3393` 仍返回 `cn-heavy/xhv`。 |
 | 1 `rx/0` | 完成 | 2026-12-20：`hash/randomx.go` 接入 go-randomx/v5，5 条官方向量通过；full 与 light 结果一致，full dataset 本地跑过一次。`pool.supportxmr.com:3333` 登录后持续收到 `randomx/0` 任务并开始计算，2 线程约 230 H/s。新增 `-rx-light`，默认参数改为 `rx/0` 和 supportxmr。 |
 | 2 CryptoNight 扩展 | 完成 | 2026-12-20：`cn/ccx`、`cn/upx2`、`cn/gpu` 在本仓库实现，均通过 xmrig 官方向量（`b3a16786…`、`aabbb8ed…`、`e55cb23e…`）。`cn/ccx` 是 cn/0 加浮点 tweak（0x40000 轮），`cn/upx2` 是变体 2 加反向 shuffle（128 KiB、0x4000 轮），`cn/gpu` 用 keccak 展开、float32 主循环和 heavy implode。Kryptokrona 官方文档写明其共识算法是 CryptoNight Lite v1，也就是已有的 `cn-lite/1`，没有新增专用哈希。 |
-| 3 RandomX 变体 | 部分完成 | 2026-12-20：`rx/wow` 接入 go-randomx 的 `VMConfigWOW`，3 条 RandomWOW 向量通过。`rx/arq`、`rx/sfx`、`rx/keva` 的 VM 参数可以照 xmrig 的 rxconfig 拼出来，但目前没有可核对的参考向量；按本文的规则不提交未经向量验证的哈希，留待补充向量后再做。 |
+| 3 RandomX 变体 | 完成 | 2026-12-20：`rx/wow` 用 `VMConfigWOW`，3 条 RandomWOW 向量通过。`rx/arq`、`rx/sfx`、`rx/keva` 按 xmrig 的 `RandomX_Configuration*` 参数派生（ARQ：Argon 迭代 1、salt `RandomARQ\\x01`、程序 1024/4 个、L2 128 KiB、L3 256 KiB；SFX：仅改 salt；KEVA：salt `RandomKV\\x01`、L2 128 KiB、L3 1 MiB）。向量由 tevador/RandomX 用同样的 `configuration.h` 覆盖编译生成，三条均通过。Wownero 已改为 solo，herominers 端口连上后立即 EOF，ARQ/SFX/KEVA 在 cpu-mining.info 上没有 active 池，文档按“暂无公开活池”处理。 |
 | 4 Argon2 | 完成 | 2026-12-20：用 `golang.org/x/crypto/argon2` 实现 `argon2/chukwa`（t=3、m=512 KiB）、`argon2/chukwav2`（t=4、m=1024 KiB）、`argon2/wrkz`（t=4、m=256 KiB），密码是完整 blob、salt 取前 16 字节，与 xmrig 的 `argon2id_hash_raw_ex` 一致。三条 xmrig 向量通过。 |
 | 5 AstroBWT | 完成 | 2026-12-20：按 xmrig 的 astrobwt_dero 实现 Salsa20 keystream、两段计数排序和 SHA3-256，阶段 1 147253 字节，阶段 2 上限按 key 低 20 位扩展。xmrig 向量 `7e8844f2…` 通过。 |
 | 6 GhostRider | 完成 | 2026-12-20：Bitcoin Stratum 客户端完成（subscribe/authorize/set_difficulty/notify/submit，含 extranonce、coinbase、merkle、80 字节头），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`；难度换算修正为 `0xffff * 2^16 / diff`，并支持 `set_difficulty` 晚到重建任务。GhostRider 哈希完成：15 个 512 位核心哈希（13 个来自 Apache-2.0 的 go-hash 并与 Raptoreum sphlib 逐一对比，JH-512 与 CubeHash-512 按 sphlib 移植到 `hash/jh512.go`、`hash/cubehash512.go`）、6 个 GhostRider CN 变体（`cn/gr-*`，加入 variant 1 tweak 与独立掩码，与 Raptoreum `cn_slow_hash` 六组输出一致）、18 轮索引选择与轮换按 Raptoreum `HashGR()` 实现；整链向量取自 xmrig `test_output_gr`。活池 `pool.us.woolypooly.com:3110` 用有效 RTM 地址完成 authorize，收到 `set_difficulty 0.5` 与连续 `gr` 任务。 |
