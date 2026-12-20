@@ -27,6 +27,8 @@ const (
 	CN_PICO_0     // "cn-pico"          CryptoNight-Pico
 	CN_PICO_TLO   // "cn-pico/tlo"      CryptoNight-Pico (TLO)
 	CN_CCX        // "cn/ccx"           Conceal (CCX)
+	CN_GPU        // "cn/gpu"           CryptoNight-GPU (Conceal, Ryo)
+	CN_UPX2       // "cn/upx2"          uPlexa (UPX2)
 	RX_0          // "rx/0"             RandomX (reference configuration).
 	RX_WOW        // "rx/wow"           RandomWOW (Wownero).
 	RX_ARQ        // "rx/arq"           RandomARQ (Arqma).
@@ -123,6 +125,12 @@ var algorithm_names = []AlgoName{
 	{"kawpow/rvn", "", KAWPOW_RVN},
 	{"cryptonight/ccx", "cn/ccx", CN_CCX},
 	{"cryptonight/conceal", "cn/conceal", CN_CCX},
+	{"cn/gpu", "cn/gpu", CN_GPU},
+	{"cryptonight-gpu", "", CN_GPU},
+	{"cn/upx2", "cn/upx2", CN_UPX2},
+	{"cryptonight/upx2", "", CN_UPX2},
+	{"cn-extremelite/upx2", "", CN_UPX2},
+	{"cryptonight-upx/2", "", CN_UPX2},
 }
 
 type Algorithm struct {
@@ -140,7 +148,7 @@ func NewAlgorithm(algo string) *Algorithm {
 
 func (a *Algorithm) family() int {
 	switch a.id {
-	case CN_0, CN_1, CN_2, CN_R, CN_FAST, CN_HALF, CN_XAO, CN_RTO, CN_RWZ, CN_ZLS, CN_DOUBLE, CN_CCX:
+	case CN_0, CN_1, CN_2, CN_R, CN_FAST, CN_HALF, CN_XAO, CN_RTO, CN_RWZ, CN_ZLS, CN_DOUBLE, CN_CCX, CN_GPU, CN_UPX2:
 		return CN
 	case CN_LITE_0, CN_LITE_1:
 		return CN_LITE
@@ -219,6 +227,10 @@ func (a *Algorithm) hashName() string {
 		return "cn-pico/tlo"
 	case CN_CCX:
 		return "cn/ccx"
+	case CN_GPU:
+		return "cn/gpu"
+	case CN_UPX2:
+		return "cn/upx2"
 	case RX_0:
 		return "rx/0"
 	case RX_WOW:

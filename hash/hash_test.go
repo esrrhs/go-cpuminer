@@ -18,8 +18,8 @@ func TestSupportedMatchesAlgo(t *testing.T) {
 	if !Supported("rx/0") || !Test("rx/0") {
 		t.Fatal("rx/0 should be supported by the RandomX implementation")
 	}
-	if Supported("cn/gpu") || Test("cn/gpu") {
-		t.Fatal("cn/gpu should stay unsupported until its phase")
+	if Supported("argon2/chukwa") || Test("argon2/chukwa") {
+		t.Fatal("argon2/chukwa should stay unsupported until its phase")
 	}
 }
 
@@ -33,7 +33,7 @@ func TestSumCryptoNight(t *testing.T) {
 	if len(out) != 32 {
 		t.Fatalf("hash len = %d", len(out))
 	}
-	if h.Sum(input, "cn/gpu", 0, nil) != nil {
+	if h.Sum(input, "argon2/chukwa", 0, nil) != nil {
 		t.Fatal("unsupported algo should return nil")
 	}
 	if h.Sum(input, "rx/0", 0, nil) != nil {

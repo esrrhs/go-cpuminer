@@ -12,6 +12,8 @@ import (
 type Hasher struct {
 	cn *crypto.Crypto
 
+	cnExt map[int]*cnExtState
+
 	rxEntry *rxEntry
 	rxVM    *randomx.VM
 	rxKey   string
@@ -30,20 +32,24 @@ var (
 func loadAlgos() {
 	cn := crypto.Algo()
 	algoList = append(algoList, cn...)
-	algoSet = make(map[string]struct{}, len(cn)+len(rxConfigs))
+	algoSet = make(map[string]struct{}, len(cn)+len(rxConfigs)+len(cnExtVariants))
 	for _, name := range cn {
 		algoSet[name] = struct{}{}
 	}
 
-	rx := make([]string, 0, len(rxConfigs))
+	extra := make([]string, 0, len(cnExtVariants)+len(rxConfigs)+1)
+	for name := range cnExtVariants {
+		extra = append(extra, name)
+	}
+	extra = append(extra, cnGPUAlgo)
 	for name := range rxConfigs {
+		extra = append(extra, name)
+	}
+	slices.Sort(extra)
+	for _, name := range extra {
 		if _, ok := algoSet[name]; ok {
 			continue
 		}
-		rx = append(rx, name)
-	}
-	slices.Sort(rx)
-	for _, name := range rx {
 		algoList = append(algoList, name)
 		algoSet[name] = struct{}{}
 	}
@@ -65,6 +71,12 @@ func Test(algo string) bool {
 	if _, ok := rxConfigs[algo]; ok {
 		return testRandomX(algo)
 	}
+	if algo == cnGPUAlgo {
+		return testCNGPU()
+	}
+	if _, ok := cnExtVariants[algo]; ok {
+		return testCNExt(algo)
+	}
 	if !Supported(algo) {
 		return false
 	}
@@ -80,6 +92,12 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 	}
 	if _, ok := rxConfigs[algo]; ok {
 		return h.sumRandomX(blob, algo, seed)
+	}
+	if algo == cnGPUAlgo {
+		return h.cnExtState(cnGPUMem).sumGPU(blob)
+	}
+	if v, ok := cnExtVariants[algo]; ok {
+		return h.cnExtState(v.memBytes).sum(v, blob)
 	}
 	if h.cn == nil || !Supported(algo) {
 		return nil
