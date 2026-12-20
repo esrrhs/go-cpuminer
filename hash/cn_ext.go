@@ -22,9 +22,12 @@ import (
 type cnVariant struct {
 	memBytes   int
 	iterations int
-	base       int // 0: original, 2: CryptoNight variant 2
+	base       int // 0: original, 1: CryptoNight variant 1, 2: variant 2
 	conceal    bool
 	reverse    bool // reversed VARIANT2_SHUFFLE, as in cn/rwz and cn/upx2
+	// maskBytes is the address mask width when it is smaller than memBytes
+	// (GhostRider's dark-lite and turtle-lite use half of their scratchpad).
+	maskBytes int
 }
 
 var cnExtVariants = map[string]cnVariant{
@@ -34,6 +37,14 @@ var cnExtVariants = map[string]cnVariant{
 	// uPlexa (UPX2). CryptoNight variant 2 with 128 KiB scratchpad, 1/32
 	// iterations and the reversed shuffle.
 	"cn/upx2": {memBytes: 128 * 1024, iterations: 0x4000, base: 2, reverse: true},
+	// GhostRider's six CryptoNight variants. Parameters are Raptoreum's
+	// CN_DARK_* / CN_FAST_* / CN_LITE_* / CN_TURTLE_* constants.
+	"cn/gr-dark":        {memBytes: 512 * 1024, iterations: 0x20000, base: 1},
+	"cn/gr-dark-lite":   {memBytes: 512 * 1024, iterations: 0x20000, base: 1, maskBytes: 256 * 1024},
+	"cn/gr-fast":        {memBytes: 2 * 1024 * 1024, iterations: 0x40000, base: 1},
+	"cn/gr-lite":        {memBytes: 1024 * 1024, iterations: 0x40000, base: 1},
+	"cn/gr-turtle":      {memBytes: 256 * 1024, iterations: 0x10000, base: 1},
+	"cn/gr-turtle-lite": {memBytes: 256 * 1024, iterations: 0x10000, base: 1, maskBytes: 128 * 1024},
 }
 
 type cnExtState struct {
@@ -76,9 +87,19 @@ func cnSingleRound(dst, src []uint64, rkey *[2]uint64) {
 
 func (s *cnExtState) sum(v cnVariant, data []byte) []byte {
 	mask := uint64(v.memBytes - 16)
+	if v.maskBytes != 0 {
+		mask = uint64(v.maskBytes - 16)
+	}
 	sp := s.scratchpad
 
 	sha3.Keccak1600State(&s.finalState, data)
+
+	// CryptoNight variant 1 mixes the last state word into a tweak derived
+	// from bytes 35..43 of the input.
+	var tweak1_2 uint64
+	if v.base == 1 {
+		tweak1_2 = binary.LittleEndian.Uint64(data[35:43]) ^ s.finalState[24]
+	}
 
 	cnExpandKey(s.finalState[:4], &s.rkeys)
 	copy(s.blocks[:], s.finalState[8:24])
@@ -151,6 +172,14 @@ func (s *cnExtState) sum(v cnVariant, data []byte) []byte {
 		}
 
 		sp[addr], sp[addr+1] = b[0]^c[0], b[1]^c[1]
+		if v.base == 1 {
+			// VARIANT1_1: tweak byte 11 of the freshly written block.
+			tmp := byte(sp[addr+1] >> 24)
+			const table = uint32(0x75310)
+			index := ((tmp >> 3) & 6) | (tmp & 1)
+			tmp ^= byte((table >> (index << 1)) & 0x30)
+			sp[addr+1] = sp[addr+1]&^uint64(0xff000000) | uint64(tmp)<<24
+		}
 
 		addr = (c[0] & mask) >> 3
 		d[0] = sp[addr]
@@ -194,6 +223,9 @@ func (s *cnExtState) sum(v cnVariant, data []byte) []byte {
 		a[1] += lo
 
 		sp[addr], sp[addr+1] = a[0], a[1]
+		if v.base == 1 {
+			sp[addr+1] ^= tweak1_2
+		}
 		a[0] ^= d[0]
 		a[1] ^= d[1]
 
@@ -303,14 +335,37 @@ var cnExtVectors = map[string]string{
 	"cn/upx2": "aabbb8ed14a835fa22cfb1b5dea872b0a1d6cbd846f4391c0f01f3875e3a3761",
 }
 
+// cnGRTestInput is the input used for GhostRider's CryptoNight reference
+// vectors: byte i = i*3, 80 bytes (same generator as Raptoreum's tests).
+func cnGRTestInput() []byte {
+	in := make([]byte, 80)
+	for i := range in {
+		in[i] = byte(i * 3)
+	}
+	return in
+}
+
+// cnGRVectors holds Raptoreum's cn_slow_hash outputs (variant 1) for the six
+// GhostRider CryptoNight variants with cnGRTestInput.
+var cnGRVectors = map[string]string{
+	"cn/gr-dark":        "cf8ed9af0ef7264c1d53f007dab6ada9de01729af8f3617c26c9808ba76f3dc6",
+	"cn/gr-dark-lite":   "382e44700af065a973d366d223a77e3348083d160837ff263616a216b4e5c31d",
+	"cn/gr-fast":        "47a66aae10e8c51df57b38a7da7cc7a444140b628c15afab5e9c0fc5b235e070",
+	"cn/gr-lite":        "e86492d81c6798cf044b656f4fc6936867895afc3f4a3d1905d647e93fd24918",
+	"cn/gr-turtle":      "fee6dffd41f50010eb9d23217e716c518a0650e56ede61ae413ea1e3c0a05765",
+	"cn/gr-turtle-lite": "d3ef3ebf9c73a6cc58f80672ba6c061e72f6ed159213670c50e8c42439316e87",
+}
+
 func testCNExt(algo string) bool {
 	if _, ok := cnExtVariants[algo]; !ok {
 		return false
 	}
-	want, ok := cnExtVectors[algo]
-	if !ok {
-		return false
-	}
 	h := New()
-	return hex.EncodeToString(h.Sum(cnTestInput, algo, 0, nil)) == want
+	if want, ok := cnExtVectors[algo]; ok {
+		return hex.EncodeToString(h.Sum(cnTestInput, algo, 0, nil)) == want
+	}
+	if want, ok := cnGRVectors[algo]; ok {
+		return hex.EncodeToString(h.Sum(cnGRTestInput(), algo, 0, nil)) == want
+	}
+	return false
 }

@@ -18,7 +18,7 @@
 
 ## 现状
 
-阶段 0 提交 `2dcec3d`；阶段 1、2、4、5 已完成，阶段 3、6 部分完成，阶段 8 的 yespower 部分完成。后续继续阶段 6 的 GhostRider 哈希，再进入阶段 7。
+阶段 0 提交 `2dcec3d`；阶段 1、2、4、5、6 已完成，阶段 3、8 部分完成。后续继续补阶段 3 的向量与阶段 8 的 yescrypt，再进入阶段 7、9。
 
 当前能计算的算法：
 
@@ -26,7 +26,8 @@
   `cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
 - 本仓库实现的 CryptoNight 扩展：`cn/ccx`、`cn/upx2`、`cn/gpu`
 - Argon2id 家族：`argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`
-- 本仓库实现的 yespower：`yespower`（1.0，N=2048，r=32）、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`
+- 本仓库实现的 yespower：`yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`
+- `gr`：GhostRider（Raptoreum），走 Bitcoin Stratum；内部使用 15 个 512 位核心哈希和 6 个 `cn/gr-*` CryptoNight 变体。
 - `rx/0`、`rx/wow`，本仓库基于 `git.gammaspectra.live/P2Pool/go-randomx/v5` 实现，走 CryptoNote Stratum。
 
 阶段 0 已经落地的底座：
@@ -298,6 +299,17 @@ GhostRider 是 CPU 算法，代表币是 Raptoreum。它依赖前面已经具备
 - 按 URL 或显式参数选择协议。GhostRider 池不得误用 CryptoNote `login`。
 - 补上该协议需要的 extranonce 处理。
 
+### 阶段 6 进展
+
+已完成（2026-12-20）：
+
+- Bitcoin Stratum 客户端（`bitcoin_stratum.go`）：`mining.subscribe`、`mining.authorize`、`mining.set_difficulty`、`mining.notify`、`mining.submit`，含 extranonce1 + extranonce2 拼接、merkle 分支、80 字节头构造与难度换算。
+- GhostRider 哈希（`hash/ghostrider.go`）：按 Raptoreum `HashGR()` 实现 18 轮（5 个 512 位核心哈希 + 1 个 GhostRider CryptoNight 变体，共 3 组），核心哈希与 CN 变体都由 prevhash 的 nibble 选择。
+- 15 个 512 位核心哈希：Blake、BMW、Groestl、Keccak、Skein、Luffa、Shavite、SIMD、Echo、Hamsi、Fugue、Shabal、Whirlpool 来自 Apache-2.0 的 `github.com/deatil/go-hash`，并逐个与 Raptoreum 的 sphlib C 实现对比通过；JH-512 与 CubeHash-512 上游没有 512 位实现，已在本仓库 `hash/jh512.go`、`hash/cubehash512.go` 中按 sphlib 移植并对比通过。
+- 6 个 GhostRider CryptoNight 变体（`cn/gr-dark`、`cn/gr-dark-lite`、`cn/gr-fast`、`cn/gr-lite`、`cn/gr-turtle`、`cn/gr-turtle-lite`）加入 `cn_ext.go`，支持 CryptoNight variant 1 的两处 tweak 和独立的地址掩码；与 Raptoreum `cn_slow_hash` 的六组输出逐一对比通过。
+- 整链向量：xmrig 的 `test_output_gr`（两组合成区块头哈希的异或）通过。
+- 活池验证：`pool.us.woolypooly.com:3110` 用有效 RTM 地址完成 subscribe/authorize，收到 `set_difficulty 0.5` 与连续 `gr` 任务并稳定挖矿。
+
 ### 阶段 6 验收
 
 - GhostRider 向量测试通过。
@@ -390,7 +402,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
 
-阶段 0、阶段 1、阶段 2、阶段 4、阶段 5 已完成，阶段 3、阶段 6 部分完成。后续先补阶段 6 的 GhostRider 哈希与阶段 3 的 arq/sfx/keva 向量，再进入阶段 7。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0、阶段 1、阶段 2、阶段 4、阶段 5、阶段 6 已完成，阶段 3、阶段 8 部分完成。后续继续补阶段 3 的 arq/sfx/keva 向量与阶段 8 的 yescrypt 变体，再进入阶段 7、9。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -402,7 +414,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 3 RandomX 变体 | 部分完成 | 2026-12-20：`rx/wow` 接入 go-randomx 的 `VMConfigWOW`，3 条 RandomWOW 向量通过。`rx/arq`、`rx/sfx`、`rx/keva` 的 VM 参数可以照 xmrig 的 rxconfig 拼出来，但目前没有可核对的参考向量；按本文的规则不提交未经向量验证的哈希，留待补充向量后再做。 |
 | 4 Argon2 | 完成 | 2026-12-20：用 `golang.org/x/crypto/argon2` 实现 `argon2/chukwa`（t=3、m=512 KiB）、`argon2/chukwav2`（t=4、m=1024 KiB）、`argon2/wrkz`（t=4、m=256 KiB），密码是完整 blob、salt 取前 16 字节，与 xmrig 的 `argon2id_hash_raw_ex` 一致。三条 xmrig 向量通过。 |
 | 5 AstroBWT | 完成 | 2026-12-20：按 xmrig 的 astrobwt_dero 实现 Salsa20 keystream、两段计数排序和 SHA3-256，阶段 1 147253 字节，阶段 2 上限按 key 低 20 位扩展。xmrig 向量 `7e8844f2…` 通过。 |
-| 6 GhostRider | 部分完成 | 2026-12-20：Bitcoin Stratum 客户端已完成（`mining.subscribe` / `authorize` / `set_difficulty` / `notify` / `submit`，含 extranonce 与 coinbase 拼装），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`。2026-12-20 在 Sugarchain 活池 `stratum.mofumofu.me:3391` 完成真实登录：subscribe/authorize 通过，收到 `set_difficulty 0.01` 与任务，矿池会校验提交并回 `low difficulty share`。同时修正 Bitcoin Stratum 的难度换算：原先 `uint64(diff)` 会把 0.01 截断成 0 并退化为 diff=1，现按 `0xffff * 2^16 / diff` 计算 64 位目标，并在 `set_difficulty` 晚于 `mining.notify` 时重建任务。GhostRider 哈希未实现：需要 15 个 sph 512 位哈希，并且 6 个 GR 专用 CN 变体（cn/dark、cn/dark-lite、cn/fast、cn/lite、cn/turtle、cn/turtle-lite）在 xmrig 里只有 x86 汇编主循环，没有可移植的 C/Go 参考；gohome 只覆盖经典 CryptoNote 变体。 |
+| 6 GhostRider | 完成 | 2026-12-20：Bitcoin Stratum 客户端完成（subscribe/authorize/set_difficulty/notify/submit，含 extranonce、coinbase、merkle、80 字节头），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`；难度换算修正为 `0xffff * 2^16 / diff`，并支持 `set_difficulty` 晚到重建任务。GhostRider 哈希完成：15 个 512 位核心哈希（13 个来自 Apache-2.0 的 go-hash 并与 Raptoreum sphlib 逐一对比，JH-512 与 CubeHash-512 按 sphlib 移植到 `hash/jh512.go`、`hash/cubehash512.go`）、6 个 GhostRider CN 变体（`cn/gr-*`，加入 variant 1 tweak 与独立掩码，与 Raptoreum `cn_slow_hash` 六组输出一致）、18 轮索引选择与轮换按 Raptoreum `HashGR()` 实现；整链向量取自 xmrig `test_output_gr`。活池 `pool.us.woolypooly.com:3110` 用有效 RTM 地址完成 authorize，收到 `set_difficulty 0.5` 与连续 `gr` 任务。 |
 | 7 VerusHash | 未开始 | |
-| 8 yespower / yescrypt | 部分完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`，15 条向量全部通过，并在 Sugarchain 活池完成真实登录与 share 校验。已用 `nomp.mofumofu.me`（Sugarchain，YespowerSUGAR）完成真实登录验证。`yespower-r16`、`yespowerTIDE` 与 yescrypt 现存活池变体尚未纳入（缺参数定义/活池确认）。 |
+| 8 yespower / yescrypt | 部分完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`，15 条向量全部通过，并在 Sugarchain 活池完成真实登录与 share 校验。尚未覆盖 yescrypt 原版（非 yespower）变体的活池。 |
 | 9 KawPow | 未开始 | |

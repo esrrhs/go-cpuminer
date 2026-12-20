@@ -29,6 +29,12 @@ const (
 	CN_CCX         // "cn/ccx"           Conceal (CCX)
 	CN_GPU         // "cn/gpu"           CryptoNight-GPU (Conceal, Ryo)
 	CN_UPX2        // "cn/upx2"          uPlexa (UPX2)
+	CN_DARK        // "cn/gr-dark"          GhostRider dark
+	CN_DARK_LITE   // "cn/gr-dark-lite"     GhostRider dark-lite
+	CN_FAST_GR     // "cn/gr-fast"          GhostRider fast
+	CN_LITE_GR     // "cn/gr-lite"          GhostRider lite
+	CN_TURTLE      // "cn/gr-turtle"        GhostRider turtle
+	CN_TURTLE_LITE // "cn/gr-turtle-lite"   GhostRider turtle-lite
 	RX_0           // "rx/0"             RandomX (reference configuration).
 	RX_WOW         // "rx/wow"           RandomWOW (Wownero).
 	RX_ARQ         // "rx/arq"           RandomARQ (Arqma).
@@ -46,6 +52,7 @@ const (
 	YESPOWER_SUGAR // "yespower-sugar"  yespower 1.0, N=2048, r=32 (Sugarchain)
 	YESPOWER_TIDE  // "yespower-tide"   yespower 1.0, N=2048, r=8 (Tidecoin)
 	YESPOWER_R16   // "yespower-r16"    yespower 1.0, N=4096, r=16 (Yenten)
+	GR             // "gr"              GhostRider (Raptoreum)
 	KAWPOW_RVN     // "kawpow/rvn"       KawPow (RVN)
 	MAX
 )
@@ -60,6 +67,7 @@ const (
 	ARGON2
 	ASTROBWT
 	YESPOWER_FAMILY
+	GHOSTRIDER
 	KAWPOW
 )
 
@@ -80,6 +88,7 @@ var algorithm_names = []AlgoName{
 	{"cryptonight_v8", "", CN_2},
 	{"cryptonight/r", "cn/r", CN_R},
 	{"cryptonight_r", "", CN_R},
+	{"cn/fast", "cn/fast", CN_FAST},
 	{"cryptonight/fast", "cn/fast", CN_FAST},
 	{"cryptonight/msr", "cn/msr", CN_FAST},
 	{"cryptonight/half", "cn/half", CN_HALF},
@@ -138,6 +147,8 @@ var algorithm_names = []AlgoName{
 	{"yespower-sugar", "yespower-sugar", YESPOWER_SUGAR},
 	{"yespower-tide", "yespower-tide", YESPOWER_TIDE},
 	{"yespower-r16", "yespower-r16", YESPOWER_R16},
+	{"gr", "gr", GR},
+	{"ghostrider", "gr", GR},
 	{"kawpow", "", KAWPOW_RVN},
 	{"kawpow/rvn", "", KAWPOW_RVN},
 	{"cryptonight/ccx", "cn/ccx", CN_CCX},
@@ -145,6 +156,12 @@ var algorithm_names = []AlgoName{
 	{"cn/gpu", "cn/gpu", CN_GPU},
 	{"cryptonight-gpu", "", CN_GPU},
 	{"cn/upx2", "cn/upx2", CN_UPX2},
+	{"cn/gr-dark", "cn/gr-dark", CN_DARK},
+	{"cn/gr-dark-lite", "cn/gr-dark-lite", CN_DARK_LITE},
+	{"cn/gr-fast", "cn/gr-fast", CN_FAST_GR},
+	{"cn/gr-lite", "cn/gr-lite", CN_LITE_GR},
+	{"cn/gr-turtle", "cn/gr-turtle", CN_TURTLE},
+	{"cn/gr-turtle-lite", "cn/gr-turtle-lite", CN_TURTLE_LITE},
 	{"cryptonight/upx2", "", CN_UPX2},
 	{"cn-extremelite/upx2", "", CN_UPX2},
 	{"cryptonight-upx/2", "", CN_UPX2},
@@ -181,6 +198,8 @@ func (a *Algorithm) family() int {
 		return ASTROBWT
 	case YESPOWER, YESPOWER_CRY, YESPOWER_JAG, YESPOWER_WAVI, YESPOWER_BSTY, YESPOWER_SUGAR, YESPOWER_TIDE, YESPOWER_R16:
 		return YESPOWER_FAMILY
+	case GR:
+		return GHOSTRIDER
 	case KAWPOW_RVN:
 		return KAWPOW
 	default:
@@ -250,6 +269,18 @@ func (a *Algorithm) hashName() string {
 		return "cn/gpu"
 	case CN_UPX2:
 		return "cn/upx2"
+	case CN_DARK:
+		return "cn/gr-dark"
+	case CN_DARK_LITE:
+		return "cn/gr-dark-lite"
+	case CN_FAST_GR:
+		return "cn/gr-fast"
+	case CN_LITE_GR:
+		return "cn/gr-lite"
+	case CN_TURTLE:
+		return "cn/gr-turtle"
+	case CN_TURTLE_LITE:
+		return "cn/gr-turtle-lite"
 	case RX_0:
 		return "rx/0"
 	case RX_WOW:
@@ -284,6 +315,8 @@ func (a *Algorithm) hashName() string {
 		return "yespower-tide"
 	case YESPOWER_R16:
 		return "yespower-r16"
+	case GR:
+		return "gr"
 	case KAWPOW_RVN:
 		return "kawpow/rvn"
 	default:

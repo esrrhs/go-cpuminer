@@ -12,6 +12,7 @@ require (
 require (
 	git.gammaspectra.live/P2Pool/blake2b v0.42.1 // indirect
 	github.com/OneOfOne/xxhash v1.2.8 // indirect
+	github.com/deatil/go-hash v1.0.3006 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.20.3 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.1 // indirect

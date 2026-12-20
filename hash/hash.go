@@ -44,7 +44,7 @@ func loadAlgos() {
 	for name := range yespowerVariants {
 		extra = append(extra, name)
 	}
-	extra = append(extra, cnGPUAlgo, astrobwtAlgo)
+	extra = append(extra, cnGPUAlgo, astrobwtAlgo, grAlgo)
 	for name := range argon2Variants {
 		extra = append(extra, name)
 	}
@@ -83,6 +83,9 @@ func Test(algo string) bool {
 	if algo == astrobwtAlgo {
 		return testAstroBWT()
 	}
+	if algo == grAlgo {
+		return testGhostRider()
+	}
 	if _, ok := yespowerVariants[algo]; ok {
 		return testYespower(algo)
 	}
@@ -113,6 +116,9 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 	}
 	if algo == astrobwtAlgo {
 		return astrobwtSum(blob)
+	}
+	if algo == grAlgo {
+		return h.ghostRiderSum(blob)
 	}
 	if v, ok := yespowerVariants[algo]; ok {
 		return yespowerSum(blob, v)
