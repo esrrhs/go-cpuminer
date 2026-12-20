@@ -27,8 +27,8 @@ func TestSupportedMatchesAlgo(t *testing.T) {
 	if !Supported("argon2/chukwa") || !Test("argon2/chukwa") {
 		t.Fatal("argon2/chukwa should be supported")
 	}
-	if Supported("astrobwt") || Test("astrobwt") {
-		t.Fatal("astrobwt should stay unsupported until its phase")
+	if !Supported("astrobwt") || !Test("astrobwt") {
+		t.Fatal("astrobwt should be supported")
 	}
 }
 
@@ -42,7 +42,7 @@ func TestSumCryptoNight(t *testing.T) {
 	if len(out) != 32 {
 		t.Fatalf("hash len = %d", len(out))
 	}
-	if h.Sum(input, "astrobwt", 0, nil) != nil {
+	if h.Sum(input, "rx/arq", 0, nil) != nil {
 		t.Fatal("unsupported algo should return nil")
 	}
 	if h.Sum(input, "rx/0", 0, nil) != nil {
