@@ -18,11 +18,21 @@
 
 ## 现状
 
-当前真正能计算的算法只有经典 CryptoNight，实现位于依赖 `github.com/esrrhs/gohome` 的 `crypto/cryptonight`：
+阶段 0 已完成，提交 `2dcec3d`。后续从阶段 1 开始。
+
+当前真正能计算的算法仍只有经典 CryptoNight。`gohome` 的 `crypto/cryptonight` 继续负责这 18 个变体：
 
 `cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
 
-`algo.go` 已经能解析、但 `supportAlgoName()` 仍返回空的算法：
+阶段 0 已经落地的底座：
+
+- 本仓库哈希入口 `hash/`。worker、benchmark、tester 走 `hash.Sum(blob, algo, height, seed)`。
+- `supportAlgoName()` 以 `hash.Supported()` 为准。尚未实现的算法返回空。
+- `parseJob` 会丢弃未实现算法；RandomX 家族缺少合法 `seed_hash` 也会丢弃。
+- `-tls`、`stratum+ssl://`、`stratum+tcp://`、`-tls-skip-verify`。
+- 本地假矿池测试。`kMaxBlobSize` 已放大到 4096。nonce 偏移可按任务覆盖。
+
+`algo.go` 已经能解析、但哈希尚未实现的算法：
 
 - `cn/ccx`
 - `rx/0`、`rx/wow`、`rx/arq`、`rx/sfx`、`rx/keva`
@@ -30,14 +40,12 @@
 - `astrobwt`
 - `kawpow`
 
-协议现状：
+仍待后续阶段处理的协议和默认值：
 
-- `stratum.go` 使用明文 TCP 的 CryptoNote `login` / `job` / `submit`。
-- RandomX 任务的 `seed_hash` 已能解析进 `Job.seed`，但 worker 计算时没有使用。
-- worker、benchmark、tester 都走 `crypto.Sum(blob, algo, height)`，这个接口带不了 seed。
-- 没有 TLS。HashVault 等矿池已把 443 作为常用端口。
+- CryptoNote Stratum 已可用，Bitcoin Stratum 尚未实现。
+- RandomX 任务的 `seed_hash` 已解析进 `Job.seed`，但还没有 RandomX 哈希去使用它。
 - KawPow 的 nonce 偏移已经按 8 字节预留，但没有哈希，也没有对应的矿池协议。
-- 默认参数仍是 `-algo cn-heavy/xhv`、`-server pool.hashvault.pro:80`。该端口现在对 Haven 地址也会下发 Monero 的 `rx/0` 任务。`hk.haven.herominers.com:10450` 能连上，但没有返回任务。
+- 默认参数仍是 `-algo cn-heavy/xhv`、`-server pool.hashvault.pro:80` 和旧 Haven 地址。该端口现在对 Haven 地址也会下发 Monero 的 `rx/0` 任务。阶段 1 改掉这些默认值。
 
 2026-12-20 的现场结果：
 
@@ -77,7 +85,10 @@
 
 - 新哈希放在本仓库，不把 RandomX、GhostRider 等实现塞进只提供 CryptoNight 的 `gohome/crypto`。`gohome` 继续只负责现有 CryptoNight。
 - 先做可对照参考实现的纯 Go 版本，并用官方向量锁住结果。
-- 新增第三方库必须可在 `windows/amd64`、`linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 上编译。CI 已覆盖这些方向。
+- 新增第三方库必须可在 `windows/amd64`、`linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 上编译。CI 已覆盖这些方向。当前工具链是 Go 1.27.3。
+- 统一哈希入口保持 `Sum(blob, algo, height, seed)`。`hash.Algo()`、`Supported()`、`Test()` 是“是否支持”的唯一来源。
+- CryptoNote 算法继续走现有 `login` / `job` / `submit`。GhostRider、yespower、yescrypt 从阶段 6 起改走 Bitcoin Stratum。VerusHash 和 KawPow 在该客户端上改任务和提交字段。
+- Monero 主网在 2026-12-20 仍是 `rx/0`。`rx/2` 属于尚未激活的 RandomX v2，不作为当前可挖算法。若矿池开始下发 `rx/2`，先改本文再实现。
 - 每个算法都要有固定输入的已知哈希。没有官方向量时，用参考实现生成向量，并把生成方法写进测试注释。
 - 登录真实矿池只作为手工验收，不进入 CI。CI 继续跑单元测试和本地假矿池。
 - 不在默认参数、测试或文档示例里写入可用的私人钱包。现有默认 Haven 地址在改默认矿池时一并撤掉。
@@ -145,15 +156,35 @@ HashVault 的 443 端口需要能完成登录。该端口当前使用自签证�
 
 ### 算法
 
-实现 RandomX 参考配置 `rx/0`：
+使用 `git.gammaspectra.live/P2Pool/go-randomx/v5`。接入前先在本仓库跑通 RandomX 官方向量；对不上就停，不改用结果不一致的实现，也不从零重写虚拟机。
 
-- 使用任务中的 `seed_hash` 选择或重建 cache / dataset。
-- seed 变化时，所有 worker 在开始新任务前看到同一份 dataset。
-- 同一 seed 的 dataset 在进程内复用，避免每个 nonce 重建。
-- 内存占用要可控。实现完整 dataset 模式；内存不足时允许显式降级到 light 模式，并在日志中说明这会明显更慢。
-- 哈希结果与 RandomX 官方向量一致，包括 Monero 主网使用的配置。
+`rx/0` 使用 RandomX 参考配置，也就是 Monero 主网当前配置：Argon2 salt `RandomX\x03`，cache 256 MiB，dataset 约 2080 MiB，scratchpad 2 MiB，program size 256，iterations 2048，program count 8。
 
-`algo.go` 里已有的 `rx/0`、`randomx/0`、`RandomX`、`rx` 都指向这一实现。`rx/test` 若与参考测试配置不同，单独核对后再决定是别名还是独立配置。
+实现要求：
+
+- 使用任务中的 `seed_hash` 选择或重建 cache / dataset。矿池里的 `seed_hash` 是 32 字节 key，和官方向量里的 `"test key 000"` 原始字节不是同一种输入。
+- 进程内按 `(algo, seed)` 复用一份 cache 和 dataset。每个 worker 的 `Hasher` 持有自己的 VM，共享只读 dataset。
+- seed 变化时，先建好新 dataset，再让所有 worker 切到新任务。切换发生在 `Miner.dispatch` 把任务发给 worker 之前。
+- 默认 full 模式。分配失败或显式 `-rx-light` 时降到 light，并在日志中说明这会明显更慢。
+- light 和 full 的哈希结果必须相同，并与 RandomX 官方向量一致。
+
+`algo.go` 里已有的 `rx/0`、`randomx/0`、`RandomX`、`rx` 都指向这一实现。`rx/test` 与参考配置相同，继续作为 `rx/0` 的别名。
+
+`benchmark` 和 `test` 现在调用 `Sum(..., nil)`。`rx/0` 没有 seed 时不能静默算出错误结果。这两条路径使用固定测试 key，例如 `"test key 000"`。`hash.Test("rx/0")` 跑官方向量，不走 `crypto.TestSum`。
+
+官方向量至少锁这几条：
+
+| key | input | hash |
+| --- | --- | --- |
+| `test key 000` | `This is a test` | `639183aae1bf4c9a35884cb46b09cad9175f04efd7684e7262a0ac1c2f0b4e3f` |
+| `test key 000` | `Lorem ipsum dolor sit amet` | `300a0adb47603dedb42228ccb2b211104f4da45af709cd7547cd049e9489c969` |
+| `test key 000` | `sed do eiusmod tempor incididunt ut labore et dolore magna aliqua` | `c36d4ed4191e617309867ed66a443be4075014e2b061bcdaf9ce7b721d2b77a8` |
+| `test key 001` | 同上长文本 | `e9ff4503201c0c2cca26d285c93ae883f9b1d30c9eb240b820756f2d5a7905fc` |
+| `test key 001` | 76 字节 Monero 风格 blob | `c56414121acda1713c2f2a819d8ae38aed7c80c35c2a769298d34f03833cd5f1` |
+
+CI 默认用 light 模式跑向量。full 模式用环境变量打开，至少本地跑一次。现有 CI 超时是 30 分钟，RandomX 测试留在这个上限内。
+
+阶段 0 里把 `rx/0` 当成不受支持算法的测试，本阶段改为接受 `rx/0`。拒绝样例改成仍未实现的算法，例如 `cn/gpu`。
 
 ### 协议
 
@@ -161,7 +192,7 @@ HashVault 的 443 端口需要能完成登录。该端口当前使用自签证�
 
 ### 默认可选项
 
-`rx/0` 可用后，把默认算法改成 `rx/0`，默认矿池改成仍提供明文端口的 Monero 池，例如 `pool.supportxmr.com:3333`。默认 `-user` 留空，启动时若未提供则直接报错。README 中的 Haven 示例改成 RandomX 示例，并保留一条经典 CryptoNight 示例，指向仍返回 `cn-heavy/xhv` 的池。
+`rx/0` 可用后，把默认算法改成 `rx/0`，默认矿池改成仍提供明文端口的 Monero 池，例如 `pool.supportxmr.com:3333`。默认 `-user` 留空，miner 模式未提供则直接报错。README 主示例改成 RandomX；另留一条经典 CryptoNight 示例，指向 `blo.pool-pay.com:3393` 的 `cn-heavy/xhv`。文档示例不再写入可用的私人钱包。HashVault `:443` 继续要求 `-tls -tls-skip-verify`。
 
 ### 阶段 1 验收
 
@@ -177,10 +208,10 @@ HashVault 的 443 端口需要能完成登录。该端口当前使用自签证�
 
 | 算法 | 用途 | 注意 |
 | --- | --- | --- |
-| `cn/gpu` | Conceal、Ryo | 不是现有 `cn/ccx`，也不是 RandomX。按 CryptoNight-GPU 的浮点回路实现。 |
+| `cn/gpu` | Conceal、Ryo | 参考 xmrig 的 CryptoNight-GPU：约 2 MiB scratchpad、`0xC000` 轮、浮点回路。它不是 `cn/ccx`，也不是 RandomX。哈希放在本仓库，不写入 `gohome`。 |
 | `cn/ccx` | 仍使用旧 Conceal 哈希的币，例如部分资料中的 UltraNote | Conceal 主网已改为 `cn/gpu`，不能再用 `cn/ccx` 挖 CCX。 |
-| `cn/upx2` | uPlexa、WrkzCoin | 哈希相同，nonce 位置可能不同。 |
-| Kryptokrona 专用哈希 | XKR | 公开资料确认它不是 `cn-pico`。实现前用节点代码或参考矿工核对名称和向量，再写入 `algo.go`。 |
+| `cn/upx2` | uPlexa、WrkzCoin | 哈希相同。uPlexa nonce 偏移 39；WrkzCoin 公开资料是 73。开工时用活节点或参考矿工核对，不能写死同一个偏移。阶段 0 已留 `Job.noncePos`。 |
+| Kryptokrona 专用哈希 | XKR | 公开资料确认它不是 `cn-pico`。实现前用节点代码或参考矿工核对名称和向量，再写入 `algo.go`。结果必须不同于 `cn-pico`。 |
 
 ### 阶段 2 验收
 
@@ -198,7 +229,14 @@ HashVault 的 443 端口需要能完成登录。该端口当前使用自签证�
 - `rx/sfx`：Safex Cash
 - `rx/keva`：Keva
 
-每个变体只改官方定义的参数，例如 scratchpad 大小、程序数量、迭代次数和 Argon2 salt。向量按变体分别准备。
+每个变体只改官方定义的参数，例如 scratchpad 大小、程序数量、迭代次数和 Argon2 salt。参数以 xmrig 当前的 `RandomX_Configuration*` 为准：
+
+- `rx/wow`：salt `RandomWOW\x01`，iterations 1024，program count 16，scratchpad L2/L3 减半
+- `rx/arq`：salt `RandomARQ\x01`，Argon 迭代 1，iterations 1024，program count 4，更小 scratchpad
+- `rx/sfx`：salt `RandomSFX\x01`，其余同参考配置
+- `rx/keva`：实现时从 xmrig 当前 Keva 配置抄参数
+
+向量按变体分别准备。
 
 矿池协议仍是 CryptoNote Stratum，任务必须带 `seed_hash`。
 
@@ -216,7 +254,7 @@ HashVault 的 443 端口需要能完成登录。该端口当前使用自签证�
 - `argon2/chukwav2`
 - `argon2/wrkz`
 
-参数按对应币的公开定义实现，包括内存、迭代和输出长度。矿池若仍使用 CryptoNote Stratum，复用现有协议。
+参数按对应币的公开定义实现，包括内存、迭代、并行度和输出长度。优先使用 `golang.org/x/crypto/argon2`；只有参考实现和标准库不一致时才另写。矿池若仍使用 CryptoNote Stratum，复用现有协议。
 
 开工前重新确认 Lethean、TurtleCoin 及其他 Argon2 币是否还有活池。TurtleCoin 主网此前已停。没有活池不影响算法实现，但文档不得写成当前可挖。
 
@@ -227,7 +265,7 @@ HashVault 的 443 端口需要能完成登录。该端口当前使用自签证�
 
 ## 阶段 5：AstroBWT
 
-实现 DERO 当前主网使用的 AstroBWT 版本。不要默认沿用代码注释里的旧名 `astrobwt`。开工时核对主网是 v2 还是 v3，算法名与矿池下发的名字保持一致，并保留必要别名。
+实现 DERO 当前主网使用的 AstroBWT 版本。不要默认沿用代码注释里的旧名 `astrobwt`。开工时核对主网是 v2 还是 v3，算法名与矿池或节点下发的名字保持一致，并保留必要别名。参考实现以 DERO 节点和仍维护该算法的矿工代码为准。xmrig 上游后来去掉了 AstroBWT，不能只对照旧 xmrig。
 
 DERO 官方路径偏向 solo / 节点挖矿。本阶段先完成哈希和向量。若目标池使用 CryptoNote Stratum，再接入现有协议；若只提供节点 RPC，把节点协议列为该阶段的附加项，并在阶段说明里写清差异。
 
@@ -331,7 +369,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
 
-后续执行时从阶段 0 开始。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0 已完成。后续执行从阶段 1 开始。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
