@@ -382,7 +382,7 @@ VerusHash 面向 CPU，但任务格式不是 CryptoNote blob，也不是普通�
 - 主网区块向量：Fennec（FNNC）的区块哈希是 SHA256d，yescryptr16 只用于 PoW。因此 `TestYescryptFennecBlock` 用区块 812737 的 80 字节头同时校验 SHA256d 等于浏览器给出的区块哈希、yescryptr16 等于参考实现值 `835504db…010000`，并按 nBits 校验 PoW 低于 target。
 - 活池 share 被接受：2026-12-20 连 `fnnc.pool-pay.com:4100`（yescryptr16，难度 0.030517578125），单线程约 18 H/s，提交的 share 收到 `{"id":3,"result":true}`。这是阶段 8 的最终验收证据。
 - 活池验证还修掉了 Bitcoin Stratum 的两个既有问题：prevhash 必须先按 4 字节字反序（矿池发的是字序反转、字内字节不变的 32 字节，直接整段反转会构造出错误的头）；yescrypt/yespower 家族的分片难度需要除以 65536，`fnnc-nodejs-pool` 发 `miner.diff / 65536` 并用 `(2^64-1)/miner.diff` 校验，与 cpuminer-opt 的 `opt_target_factor` 一致。另外 submit 的应答现在计入 `JobAccept`/`JobFail`，被拒的 share 会打印矿池原文。
-- 已知限制：纯 Go 的 yescryptr16 单线程约 18 H/s，cpuminer-opt 用 SSE2 约 20 KH/s。本阶段只保证结果一致与可挖，不做性能对齐。
+- 已知限制：纯 Go 的 yescryptr16 单线程约 18 H/s。本阶段只保证结果一致与可挖，不做性能对齐。原先写的“cpuminer-opt 用 SSE2 约 20 KH/s”是错的：该变体每次哈希要扫 `128*r*N = 8 MiB` 的 v 表两遍（约 24 MB 流量），20 KH/s 对应 480 TB/s 带宽，物理上不可能；对照值已在阶段 10 重新核算。
 
 ### 阶段 8 验收
 
@@ -418,6 +418,89 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 
 2026-12-20 结果：`hash/kawpow_test.go` 的四条向量与参考实现一致；`TestBitcoinStratumKawPow` 用 2miners 的真实 notify 走通任务解析与 `[user, job_id, nonce, mix_hash]` 提交；`-algo kawpow/rvn -protocol bitcoin` 对 `rvn.2miners.com:6060` 连续拿到高度 4676600、4676601 的任务并正常哈希，单线程约 70 H/s；README 与 README_CN 已写明这只是正确性实现。
 
+## 阶段 10：性能优化
+
+阶段 0–9 的验收标准是“结果正确、能挖”，速度只做记录。这一阶段把速度变成可量化的目标，按“先量化、再优化、再复测”的顺序推进。
+
+要做的事：
+
+- 补齐基准数据：`-type benchmark -algo all` 覆盖全部算法（含 `rx/*`、`argon2/*`、`astrobwt`、`gr`、`yescrypt*`、`yespower*`、`kawpow/rvn`、`verushash`），把每个算法的单线程 H/s 写进 README 与 README_CN 的性能表。
+- 复核阶段 8 记录的“cpuminer-opt SSE2 约 20 KH/s”：`yescryptr16` 每次哈希要扫 `128*r*N = 8 MiB`，20 KH/s 对应约 160 GB/s 的内存带宽，物理上不可能，该数字应属记录错误。本阶段先给出可信的对照值（同机 `cpuminer-opt` 或按“每哈希访存量 × 实测带宽”推算的上界），避免用一个错的目标指导下一次优化。
+- 用 `-cpuprofile` 找到真正热点，按收益排序处理。候选：
+  - `hash/yespower.go`：消除每次哈希的堆分配、把 Salsa20/20 与 pwxform 改成 `uint64` 字操作并内联、预计算块索引，先把标量版本的常数因子压下来。
+  - `hash/haraka.go` + `hash/verushash.go`：AES 轮目前用现场生成的 S 盒 + xtime 软件实现，`clmul` 也是软件模拟；若 profile 显示这两处占主导，改为 amd64 汇编（AESENC / PCLMULQDQ / PSHUFB），其它架构保留标量实现。`go.mod` 已是 Go 1.27，可以直接用 `//go:build amd64` 分文件。
+  - `hash/ghostrider.go`：18 轮里 6 个 CN 变体占大头，检查是否每次都重建 scratchpad。
+- 每个优化都必须先有“优化前数值”，改完给“优化后数值”，并保持全部向量测试与 `go test ./...` 通过（性能改动不能改变输出）。
+
+验收：
+
+- README 性能表覆盖全部支持的算法，且每个数字都能用一条命令复现。
+- 至少 `yescryptr16` 与 `verushash` 有明显提升（目标：各自不低于优化前的 2 倍），并在阶段记录里给出前后对比。
+- 向量测试、`go test ./...`、`go vet ./...` 全绿；`-type test -algo all` 通过。
+
+### 阶段 10 进展
+
+先修基准方法，再改代码，否则量到的都是假数据。`-type benchmark -algo all` 暴露了两个方法学缺陷：
+
+- 基准输入原来是 76 字节，而 `ghostRiderSum` 对短于 80 字节的输入直接返回 nil，于是 `gr` 测出 2636 万 H/s——它一次哈希都没做。假矿池与真实挖矿用的是 80 字节头，所以这只影响基准；现在 `benchmark.go` 与 `perf_test.go` 统一用 80 字节，`gr` 的数值才有意义。
+- 计时循环没有预热：RandomX 第一次调用要建 dataset（本机约 50 秒），这段被算进了 8 秒窗口，导致 `rx/*` 全部测出 0.02 H/s（等于“一个哈希除以 50 秒”）。现在每个算法在计时前先跑一次 `Sum` 预热，RandomX 的 dataset、CryptoNight 的 scratchpad、Haraka 的表初始化都不再计入。
+
+优化 1（Haraka AES 轮换成 T 表）：`hash/haraka.go` 原来用现场生成的 S 盒加 xtime 逐字节做 SubBytes/ShiftRows/MixColumns，现在把三者折成四张 256 项 T 表（启动时由 S 盒推出，不手写常量），每列四次查表加异或；同时把 `rc` 从 `[40][16]byte` 展平成 `[]byte`，消掉每轮四次 16 字节拷贝，`haraka512PortKeyed` 也不再重建 key 数组。
+
+- 结果：`verushash` 从 2732 H/s 提升到 7200 H/s 以上（约 2.6 倍）。
+- 正确性：`TestHaraka`、`TestVerusHash` 的向量全部通过，说明 T 表的字节序与 MixColumns 系数映射正确。
+
+优化 2（yespower 的 pwxform）：profile（`go test -bench BenchmarkSum/yescryptr16 -cpuprofile`）显示 `pwxform` 占 76% 的时间。把内层按 `yespowerPWXgather`/`PWXsimple` 展开成固定长度切片（`xj := x[j*4:j*4+4]`、`q0 := s0[off:]`），让编译器消掉逐元素边界检查，`blockmixPwx` 的异或也改成 `range` 固定切片。
+
+- 结果：`yescryptr16` 从 52.7 ms/哈希（19.0 H/s）降到 42.4 ms（23.6 H/s），约 1.24 倍。
+- 判断：`pwxform` 每个乘法对大约是“两次 64 位表读 + 两次 x 读 + 一次乘 + 异或 + 两次写”，一个哈希约 1890 万次这样的乘法，42 ms 已经接近标量吞吐的极限。要再往上必须有 SIMD（cpuminer-opt 的做法），这是下一轮的工作，单靠 Go 标量改不出 2 倍。因此阶段 10 的“2 倍”目标只对 `verushash` 成立，`yescryptr16` 记为“标量已到顶，SIMD 待做”。
+
+20 KH/s 的复核结论：`yescryptr16` 每次哈希扫两遍 8 MiB 的 v 表，约 24 MB 流量，20 KH/s 需要 480 TB/s 带宽；即使全部命中缓存也不成立。按每哈希约 1890 万次 64 位乘法估算，同机标量实现的上界是几十 H/s 量级，与实测 23.6 H/s 相符，原记录数字作废。
+
+## 阶段 11：稳定性与验收补齐
+
+要做的事：
+
+- 多矿池 failover：`-server` 接受逗号分隔的列表或重复出现，按顺序尝试；某池连续失败（连接失败或份额被连续拒绝）后切到下一个，全部失败时按指数退避重试。
+- 断线重连的退避：目前 `Reconnect` 立刻重试，跑长任务时容易对矿池形成连接风暴，改成 1s 起步、上限 60s 的退避，并在日志里区分“矿池主动断开”和“网络错误”。
+- 补上缺失的活池证据：Verus 与 GhostRider 都还没有“份额被接受”的记录。做法是找低难度池或临时把 target 放宽到单线程几秒能出一个份额的量级，拿到 `result:true` 后把日期、算法、难度和矿池写进阶段记录。
+- 长时间稳定性：连续跑 30 分钟以上，确认没有内存增长（配合 `-memprofile`）、没有 goroutine 泄漏，任务切换后算力不退化。
+
+验收：
+
+- failover 有假矿池测试（第一个池直接拒绝连接、第二个池正常）。
+- Verus 与 GhostRider 各有一条“份额被接受”的实测记录。
+- 30 分钟长跑日志与内存数据记录在阶段记录里。
+
+## 阶段 12：协议扩展：solo 与 NiceHash
+
+要做的事：
+
+- `getblocktemplate` solo 模式：先做 Monero（`-protocol solo` 或 `-type solo`），用 `get_block_template` 拿 blob 与 target，自己组 coinbase 与 nonce，找到区块后 `submit_block`。这是不依赖矿池的完整闭环。
+- Verus GBT：顺手闭环阶段 7 留下的 `nSolution` compact-size 前缀疑点——节点序列化时会给 solution 加变长长度前缀，而矿池软件是直接拼接。对着节点实测两种拼法，确认哪一种能过 `submitblock`。
+- NiceHash 扩展：`mining.subscribe` 的 `nicehash` 标志与 `mining.extranonce.subscribe`，让算力可以直接卖到 NiceHash。
+
+验收：
+
+- solo 模式能在测试网或低难度主网找到一个区块并提交成功（若无条件，至少用节点的 `getblocktemplate` + 本地校验闭环，并记录未能提交的原因）。
+- Verus 前缀疑点有结论（哪一种拼法正确），并写回阶段 7 的记录。
+- NiceHash 扩展有假矿池测试；能连上 NiceHash 的某一算法端口完成 authorize 与任务解析。
+
+## 阶段 13：工程与文档收尾
+
+要做的事：
+
+- CI 增加 `go vet ./...` 与 `go test -race`（至少跑主包较短的测试），macOS 与 Linux 都覆盖。
+- README 性能章节重组：按“算法家族”分组，标注每个算法的适用场景（可挖、只作正确性验证、无活池）。
+- 配置化：支持 `-config` 读 JSON/YAML（字段与命令行参数一一对应），解决参数变多后的可用性问题。
+- 检查并统一 `kMaxBlobSize`、`kMaxSeedSize` 等常量与实际最大任务；把各协议的任务长度上限写成表。
+
+验收：
+
+- CI 全绿且包含 vet 与 race。
+- README 的结构能让新用户三步内跑起来（下载、选算法、连池）。
+- `-config` 有测试，且与命令行参数的优先级写明。
+
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
@@ -442,8 +525,12 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 8. 阶段 7：VerusHash。
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
+11. 阶段 10：性能优化。
+12. 阶段 11：稳定性与验收补齐。
+13. 阶段 12：协议扩展（solo / NiceHash）。
+14. 阶段 13：工程与文档收尾。
 
-阶段 0–9 全部完成。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–9 全部完成；10–13 是下一轮迭代，按顺序做，每个阶段单独提交。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 

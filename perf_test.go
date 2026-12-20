@@ -12,9 +12,10 @@ func benchName(algo string, threads int) string {
 	return strings.ReplaceAll(algo, "/", "-") + "/" + strconv.Itoa(threads) + "t"
 }
 
-// perfInput 与 benchmark.go 保持一致，用于可重复的哈希率基准。
+// perfInput 与 benchmark.go 保持一致（80 字节，GhostRider 不接受更短的头），
+// 用于可重复的哈希率基准。
 func perfInput() []byte {
-	input := make([]byte, 76)
+	input := make([]byte, 80)
 	for i := range input {
 		input[i] = byte(i)
 	}

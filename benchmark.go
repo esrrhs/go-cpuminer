@@ -47,7 +47,10 @@ func (b *Benchmark) Stop() {
 }
 
 func (b *Benchmark) Run() {
-	input := make([]byte, 76)
+	// 80 bytes: a Bitcoin style block header. CryptoNote blobs are shorter, but
+	// GhostRider rejects anything below 80, and every other algorithm only reads
+	// the prefix it needs.
+	input := make([]byte, 80)
 	for i := range input {
 		input[i] = byte(i)
 	}
@@ -57,6 +60,9 @@ func (b *Benchmark) Run() {
 	for !b.exit {
 		for _, al := range b.algos {
 			name := al.supportAlgoName()
+			// Warm up once outside the timer: RandomX allocates its dataset on
+			// the first call, which would otherwise dominate the measurement.
+			cy.Sum(input, name, 0, hash.TestKey)
 			start := time.Now()
 			n := 0
 			for !b.exit {
