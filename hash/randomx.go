@@ -15,7 +15,8 @@ import (
 // rxConfigs maps a supported RandomX algorithm name to its VM parameters.
 // All names in this map are hashed by the RandomX implementation in this file.
 var rxConfigs = map[string]randomx.VMConfig{
-	"rx/0": randomx.VMConfigV1,
+	"rx/0":   randomx.VMConfigV1,
+	"rx/wow": randomx.VMConfigWOW,
 }
 
 // TestKey is the fixed key used by benchmark and test modes. RandomX needs a
@@ -45,6 +46,12 @@ var rxVectors = map[string][]rxVector{
 		{key: []byte("test key 000"), input: []byte("sed do eiusmod tempor incididunt ut labore et dolore magna aliqua"), want: "c36d4ed4191e617309867ed66a443be4075014e2b061bcdaf9ce7b721d2b77a8"},
 		{key: []byte("test key 001"), input: []byte("sed do eiusmod tempor incididunt ut labore et dolore magna aliqua"), want: "e9ff4503201c0c2cca26d285c93ae883f9b1d30c9eb240b820756f2d5a7905fc"},
 		{key: []byte("test key 001"), input: rxHex("0b0b98bea7e805e0010a2126d287a2a0cc833d312cb786385a7c2f9de69d25537f584a9bc9977b00000000666fd8753bf61a8631f12984e3fd44f4014eca629276817b56f32e9b68bd82f416"), want: "c56414121acda1713c2f2a819d8ae38aed7c80c35c2a769298d34f03833cd5f1"},
+	},
+	// Vectors from go-randomx, derived from Wownero's RandomWOW configuration.
+	"rx/wow": {
+		{key: []byte("test key 000"), input: []byte("This is a test"), want: "aad997cb7bca0aa57d9fa6b3175381ece70766f882c5c925912793a9a6c569d9"},
+		{key: []byte("test key 000"), input: []byte("Lorem ipsum dolor sit amet"), want: "84f5ba1556e3a81993233dda57352e3a06c8838e8a3a1b4a186c580f818cd3e7"},
+		{key: []byte("test key 000"), input: []byte("sed do eiusmod tempor incididunt ut labore et dolore magna aliqua"), want: "228255acd473d5cd1ae6490eed87a383c53a171cfa04e7e1158fbd45cc30719f"},
 	},
 }
 

@@ -127,7 +127,7 @@ func TestAlgorithmFamily(t *testing.T) {
 }
 
 func TestUnsupportedAlgosHaveNoHashName(t *testing.T) {
-	unsupported := []int{RX_WOW, RX_ARQ, RX_SFX, RX_KEVA, AR2_CHUKWA, AR2_CHUKWA_V2, AR2_WRKZ, ASTROBWT_DERO, KAWPOW_RVN}
+	unsupported := []int{RX_ARQ, RX_SFX, RX_KEVA, AR2_CHUKWA, AR2_CHUKWA_V2, AR2_WRKZ, ASTROBWT_DERO, KAWPOW_RVN}
 	for _, id := range unsupported {
 		a := &Algorithm{id: id}
 		if name := a.supportAlgoName(); name != "" {
@@ -136,6 +136,7 @@ func TestUnsupportedAlgosHaveNoHashName(t *testing.T) {
 	}
 	supported := map[int]string{
 		RX_0:    "rx/0",
+		RX_WOW:  "rx/wow",
 		CN_CCX:  "cn/ccx",
 		CN_GPU:  "cn/gpu",
 		CN_UPX2: "cn/upx2",

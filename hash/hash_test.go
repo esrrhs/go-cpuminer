@@ -18,6 +18,12 @@ func TestSupportedMatchesAlgo(t *testing.T) {
 	if !Supported("rx/0") || !Test("rx/0") {
 		t.Fatal("rx/0 should be supported by the RandomX implementation")
 	}
+	if !Supported("rx/wow") || !Test("rx/wow") {
+		t.Fatal("rx/wow should be supported by the RandomX implementation")
+	}
+	if Supported("rx/arq") || Test("rx/arq") {
+		t.Fatal("rx/arq should stay unsupported until it has reference vectors")
+	}
 	if Supported("argon2/chukwa") || Test("argon2/chukwa") {
 		t.Fatal("argon2/chukwa should stay unsupported until its phase")
 	}
