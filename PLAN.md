@@ -1,0 +1,349 @@
+# 算法与矿池接入计划
+
+本文是后续实现的执行依据。按阶段顺序做，上一阶段的验收通过后再进入下一阶段。本 PR 只提交计划，不改挖矿实现。
+
+探测日期：2026-12-20。公开矿池会变化，每个阶段开工前要重新确认目标池仍在下发对应算法的任务。
+
+## 目标
+
+在保持纯 Go、可在 Go 支持的平台上编译的前提下，让 go-cpuminer 能接入当前仍在运行的主流 CPU 矿池算法，并补齐这些矿池实际在用的协议能力。
+
+完成后应达到：
+
+- 现有 18 个经典 CryptoNight 变体继续可用。
+- `rx/0` 能登录并挖 Monero 及同算法币的 CryptoNote Stratum 矿池。
+- 其余已点名的 CPU 算法按阶段接入；协议不同的算法单独做对应 Stratum。
+- 矿池下发了本机不支持的算法时，明确失败，不拿错误哈希去提交。
+- 每个已支持算法都有官方向量测试；`-type benchmark` 和 `-type test` 能跑这些算法。
+
+## 现状
+
+当前真正能计算的算法只有经典 CryptoNight，实现位于依赖 `github.com/esrrhs/gohome` 的 `crypto/cryptonight`：
+
+`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
+
+`algo.go` 已经能解析、但 `supportAlgoName()` 仍返回空的算法：
+
+- `cn/ccx`
+- `rx/0`、`rx/wow`、`rx/arq`、`rx/sfx`、`rx/keva`
+- `argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`
+- `astrobwt`
+- `kawpow`
+
+协议现状：
+
+- `stratum.go` 使用明文 TCP 的 CryptoNote `login` / `job` / `submit`。
+- RandomX 任务的 `seed_hash` 已能解析进 `Job.seed`，但 worker 计算时没有使用。
+- worker、benchmark、tester 都走 `crypto.Sum(blob, algo, height)`，这个接口带不了 seed。
+- 没有 TLS。HashVault 等矿池已把 443 作为常用端口。
+- KawPow 的 nonce 偏移已经按 8 字节预留，但没有哈希，也没有对应的矿池协议。
+- 默认参数仍是 `-algo cn-heavy/xhv`、`-server pool.hashvault.pro:80`。该端口现在对 Haven 地址也会下发 Monero 的 `rx/0` 任务。`hk.haven.herominers.com:10450` 能连上，但没有返回任务。
+
+2026-12-20 的现场结果：
+
+- `pool.hashvault.pro:80` 和 `pool.supportxmr.com:3333` 返回 `rx/0` 任务，并带 `seed_hash`。
+- `blo.pool-pay.com:3393` 返回 `cn-heavy/xhv` 任务。这是现有算法里确认还能拿到任务的公开池。
+- `conceal.pool-pay.com:5200`、`ryo.pool-pay.com:5900`、`upx.pool-pay.com:3483` 仍按 CryptoNote 协议应答，算法分别是 `cn/gpu`、`cn/gpu`、`cn/upx2`。
+- `zephyr.herominers.com:1123`、`qrl.herominers.com:1166` 按 CryptoNote `login` 应答。
+- `rtm.pool-pay.com:4800` 对 `login` 返回 `Unknown method`，GhostRider 池走的不是当前这套协议。
+
+## 范围
+
+### 纳入
+
+按下面阶段全部做完：
+
+1. 哈希与任务底座，以及 TLS。
+2. `rx/0`。
+3. `cn/gpu`、`cn/ccx`、`cn/upx2`、Kryptokrona 专用哈希。
+4. `rx/wow`、`rx/arq`、`rx/sfx`、`rx/keva`。
+5. `argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`。
+6. DERO 当前主网使用的 AstroBWT 版本。
+7. GhostRider。
+8. VerusHash 2.2。
+9. yespower / yescrypt 家族里仍有活池的变体。
+10. KawPow。它是 GPU 算法，放在 CPU 算法之后，用纯 Go 实现正确性，不把性能当作本计划的验收目标。
+
+经典 CryptoNight 变体保持现状。公开池如果重新出现，现有实现应仍能对接，不在本计划里重写。
+
+### 不纳入
+
+- Epic Cash 的 `rx/epic`、Veil 的 `rx/veil`：RandomX 外壳之外还有各自的区块和 Stratum 差异，单独立项。
+- Qubic 一类非哈希“有用工作量证明”。
+- 矿池注册、自动切换收益、钱包和支付。
+- 为追求接近 xmrig 汇编性能而引入强制 CGO。允许纯 Go 慢于参考实现，但结果必须一致。
+
+## 实现约束
+
+- 新哈希放在本仓库，不把 RandomX、GhostRider 等实现塞进只提供 CryptoNight 的 `gohome/crypto`。`gohome` 继续只负责现有 CryptoNight。
+- 先做可对照参考实现的纯 Go 版本，并用官方向量锁住结果。
+- 新增第三方库必须可在 `windows/amd64`、`linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 上编译。CI 已覆盖这些方向。
+- 每个算法都要有固定输入的已知哈希。没有官方向量时，用参考实现生成向量，并把生成方法写进测试注释。
+- 登录真实矿池只作为手工验收，不进入 CI。CI 继续跑单元测试和本地假矿池。
+- 不在默认参数、测试或文档示例里写入可用的私人钱包。现有默认 Haven 地址在改默认矿池时一并撤掉。
+- README 与 README_CN 在算法真正可用后同步更新，不提前写成已支持。
+
+## 阶段 0：底座
+
+这一阶段不新增可挖算法，只把后续算法接得进去。
+
+### 哈希接口
+
+新增本仓库内的哈希入口，替换 worker、benchmark、tester 对 `gohome/crypto.Sum` 的直接调用。
+
+接口至少包含：
+
+- 算法名
+- 输入 blob
+- 区块高度
+- RandomX 所需的 seed
+- 输出 32 字节哈希
+
+经典 CryptoNight 继续转调 `gohome`。`supportAlgoName()` 改为返回本仓库哈希入口认识的名字。`crypto.Algo()` 不再是“是否支持”的唯一来源，对应测试一起改。
+
+### 任务校验
+
+`parseJob` 在采用矿池下发的 `algo` 之后，若该算法尚未实现，记录错误并丢弃任务。不能再出现“登录成功、worker 用空算法名去哈希”的情况。
+
+RandomX 家族任务缺少合法 `seed_hash` 时，同样丢弃。
+
+### nonce 与 blob
+
+把 nonce 偏移从“KawPow 与其他”改成按算法返回：
+
+- 经典 CryptoNight、RandomX、Argon2、AstroBWT：默认偏移 39，长度 4。
+- `cn/upx2` 的 WrkzCoin 任务：按该币实际布局处理。开工时用活节点或参考矿工核对；uPlexa 仍是偏移 39，WrkzCoin 的公开资料写的是偏移 73。两者不能共用一个写死的偏移。
+- KawPow：保持偏移 32、长度 8，等阶段 9 再真正使用。
+
+`kMaxBlobSize` 目前是 408。阶段 0 先统计后续算法的最大 blob，不够就在本阶段放大，避免后面每个算法各改一次。
+
+### TLS
+
+`-server` 继续接受 `host:port`。新增显式开关，或识别 `stratum+ssl://` / `stratum+tcp://` 前缀。TLS 默认校验证书；矿池使用自签证书时，用单独开关关闭校验，并在日志里写明。
+
+HashVault 的 443 端口需要能完成登录。明文端口保持可用。
+
+### 本地假矿池
+
+增加测试用的 CryptoNote Stratum 假矿池，至少覆盖：
+
+- 登录成功并下发任务
+- 下发不支持的算法
+- RandomX 任务带 `seed_hash`
+- submit 收到 nonce 和 result
+
+### 阶段 0 验收
+
+- 现有 CryptoNight 测试全部通过。
+- 不支持的算法在启动或收到任务时失败，错误信息包含算法名。
+- TLS 开关有测试，至少覆盖“需要 TLS 却按明文连”会失败。
+- `go test ./...` 在 CI 的现有矩阵上通过。
+
+## 阶段 1：RandomX `rx/0`
+
+这是优先阶段。做完后，当前主流 CPU 矿池可以接入。
+
+### 算法
+
+实现 RandomX 参考配置 `rx/0`：
+
+- 使用任务中的 `seed_hash` 选择或重建 cache / dataset。
+- seed 变化时，所有 worker 在开始新任务前看到同一份 dataset。
+- 同一 seed 的 dataset 在进程内复用，避免每个 nonce 重建。
+- 内存占用要可控。实现完整 dataset 模式；内存不足时允许显式降级到 light 模式，并在日志中说明这会明显更慢。
+- 哈希结果与 RandomX 官方向量一致，包括 Monero 主网使用的配置。
+
+`algo.go` 里已有的 `rx/0`、`randomx/0`、`RandomX`、`rx` 都指向这一实现。`rx/test` 若与参考测试配置不同，单独核对后再决定是别名还是独立配置。
+
+### 协议
+
+`rx/0` 走现有 CryptoNote Stratum。submit 继续提交 nonce 和 32 字节 result。矿池下发 `algo=rx/0` 时，即使命令行算法不同，也按任务算法计算；若本机尚未支持该算法，按阶段 0 的规则拒绝。
+
+### 默认可选项
+
+`rx/0` 可用后，把默认算法改成 `rx/0`，默认矿池改成仍提供明文端口的 Monero 池，例如 `pool.supportxmr.com:3333`。默认 `-user` 留空，启动时若未提供则直接报错。README 中的 Haven 示例改成 RandomX 示例，并保留一条经典 CryptoNight 示例，指向仍返回 `cn-heavy/xhv` 的池。
+
+### 阶段 1 验收
+
+- 官方向量通过。
+- benchmark、test、miner 三条路径都能使用 `rx/0`。
+- 假矿池能完成一次 `rx/0` 登录、换 seed、提交。
+- 手工连接 `pool.supportxmr.com:3333` 或 `pool.hashvault.pro:443`，能持续收到任务。提交是否被接受，取决于是否使用测试者自己的地址，不作为 CI 条件。
+- Zephyr、Salvium、Qwertycoin 若确认就是标准 `rx/0` 且使用 CryptoNote Stratum，记为同一算法的附加矿池，不另做哈希。QRL 的矿池若确认下发标准 `rx/0` blob，同样记入；若 blob 或难度编码不同，单列差异，不在本阶段硬接。
+
+## 阶段 2：仍在使用的 CryptoNight 扩展
+
+这些算法与现有 CryptoNight 同协议，但哈希不同。
+
+| 算法 | 用途 | 注意 |
+| --- | --- | --- |
+| `cn/gpu` | Conceal、Ryo | 不是现有 `cn/ccx`，也不是 RandomX。按 CryptoNight-GPU 的浮点回路实现。 |
+| `cn/ccx` | 仍使用旧 Conceal 哈希的币，例如部分资料中的 UltraNote | Conceal 主网已改为 `cn/gpu`，不能再用 `cn/ccx` 挖 CCX。 |
+| `cn/upx2` | uPlexa、WrkzCoin | 哈希相同，nonce 位置可能不同。 |
+| Kryptokrona 专用哈希 | XKR | 公开资料确认它不是 `cn-pico`。实现前用节点代码或参考矿工核对名称和向量，再写入 `algo.go`。 |
+
+### 阶段 2 验收
+
+- 每个算法有向量测试。
+- `cn/gpu` 与 `cn/ccx` 的向量必须不同，防止接错 Conceal。
+- Kryptokrona 向量必须与 `cn-pico` 不同。
+- 手工确认 `conceal.pool-pay.com` 或 MoneroOcean 的 `cn/gpu` 端口能登录并收到任务。
+
+## 阶段 3：RandomX 变体
+
+在阶段 1 的 RandomX 实现上增加配置，不另写一套虚拟机。
+
+- `rx/wow`：Wownero
+- `rx/arq`：ArQmA，以及仍使用 RandomARQ 的币
+- `rx/sfx`：Safex Cash
+- `rx/keva`：Keva
+
+每个变体只改官方定义的参数，例如 scratchpad 大小、程序数量、迭代次数和 Argon2 salt。向量按变体分别准备。
+
+矿池协议仍是 CryptoNote Stratum，任务必须带 `seed_hash`。
+
+### 阶段 3 验收
+
+- 四个变体的向量测试通过。
+- 变体之间的哈希结果互不相同，也不同于 `rx/0`。
+- 至少手工登录一个仍在运行的变体矿池；若某变体已无活池，保留算法和向量，文档中标明暂无可用公开池。
+
+## 阶段 4：Argon2
+
+实现：
+
+- `argon2/chukwa`
+- `argon2/chukwav2`
+- `argon2/wrkz`
+
+参数按对应币的公开定义实现，包括内存、迭代和输出长度。矿池若仍使用 CryptoNote Stratum，复用现有协议。
+
+开工前重新确认 Lethean、TurtleCoin 及其他 Argon2 币是否还有活池。TurtleCoin 主网此前已停。没有活池不影响算法实现，但文档不得写成当前可挖。
+
+### 阶段 4 验收
+
+- 三个算法的向量测试通过。
+- benchmark 能单独跑这三个算法。
+
+## 阶段 5：AstroBWT
+
+实现 DERO 当前主网使用的 AstroBWT 版本。不要默认沿用代码注释里的旧名 `astrobwt`。开工时核对主网是 v2 还是 v3，算法名与矿池下发的名字保持一致，并保留必要别名。
+
+DERO 官方路径偏向 solo / 节点挖矿。本阶段先完成哈希和向量。若目标池使用 CryptoNote Stratum，再接入现有协议；若只提供节点 RPC，把节点协议列为该阶段的附加项，并在阶段说明里写清差异。
+
+MoneroOcean 在 2026-12-20 将 DERO 标为未激活，不能把它当作唯一验收池。
+
+### 阶段 5 验收
+
+- 当前主网版本的向量测试通过。
+- 算法名、版本和矿池或节点协议在文档中写明。
+
+## 阶段 6：GhostRider
+
+GhostRider 是 CPU 算法，代表币是 Raptoreum。它依赖前面已经具备的多种哈希能力，但矿池协议不同。
+
+要做的事：
+
+- 实现 GhostRider 的算法轮换和最终哈希。
+- 新增 Bitcoin Stratum 客户端：`mining.subscribe`、`mining.authorize`、`mining.notify`、`mining.submit`。现有 `login` 客户端保留给 CryptoNote 池。
+- 按 URL 或显式参数选择协议。GhostRider 池不得误用 CryptoNote `login`。
+- 补上该协议需要的 extranonce 处理。
+
+### 阶段 6 验收
+
+- GhostRider 向量测试通过。
+- 假的 Bitcoin Stratum 矿池能完成订阅、下发任务和提交。
+- 手工确认 `rtm.pool-pay.com` 或其他仍在运行的 GhostRider 池能收到任务。
+
+## 阶段 7：VerusHash 2.2
+
+VerusHash 面向 CPU，但任务格式不是 CryptoNote blob，也不是普通的 Bitcoin coinbase 拼装。公开矿池使用 Equihash 风格的任务：`mining.set_target`，以及字段更多的 `mining.notify`。
+
+要做的事：
+
+- 实现 VerusHash 2.2，结果与参考实现一致。
+- 在阶段 6 的 Stratum 客户端上增加 Verus 任务解析和提交格式。
+- blob 上限和 nonce / solution 字段按 Verus 任务重新核对。
+
+### 阶段 7 验收
+
+- 向量测试通过。
+- 假矿池能下发 Verus 风格任务。
+- 文档写明它与 CryptoNote 池、普通 Bitcoin Stratum 池的差别。
+
+## 阶段 8：yespower 与 yescrypt
+
+这一阶段覆盖仍有活池、并且适合 CPU 的内存困难算法。开工时按当时的活池清单收敛变体，至少评估：
+
+- `yespower`
+- `yespower-r16`
+- `yespowerTIDE`
+- 其他仍有公开池的 yespower 个人化变体
+- 活池仍在使用的 yescrypt 变体
+
+这些池通常使用 Bitcoin Stratum，复用阶段 6 的客户端。每个变体单独做向量，个人化字符串不同就不能共用结果。
+
+没有活池的变体可以不做。新增变体时先更新本计划的清单，再写代码。
+
+### 阶段 8 验收
+
+- 纳入的每个变体都有向量测试。
+- 至少手工登录一个 yespower 池和一个 yescrypt 池；若其中一类已无活池，记录调查结果。
+
+## 阶段 9：KawPow
+
+KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 CryptoNote。
+
+要做的事：
+
+- 实现 KawPow 哈希，并用已知区块或参考向量验证。
+- 增加 KawPow 矿池协议。开工时核对目标池使用的是哪种 Stratum，以及 share 提交需要哪些字段。现有 submit 只发送 nonce 和 result，不够就扩展。
+- 纯 Go 实现以正确为验收标准。性能只记录，不设与 GPU 矿工比较的门槛。
+
+### 阶段 9 验收
+
+- 向量测试通过。
+- 假矿池能走通 KawPow 任务和提交所需字段。
+- 文档写明这是正确性实现，不作为 CPU 挖矿的推荐算法。
+
+## 每个阶段的共同完成标准
+
+一个阶段只有同时满足下面条件才算完成：
+
+- 代码、测试、README、README_CN 一致。
+- `go test ./...` 通过。
+- 新算法出现在 `-type benchmark -algo all` 中。
+- 不支持的旧测试预期已更新，例如原先断言 `rx/0` 不受支持的测试。
+- 计划中的手工矿池检查已经做完，并把日期和结果补回本文的阶段记录。
+
+## 建议提交顺序
+
+每个阶段单独提交，便于回退：
+
+1. 阶段 0：哈希接口、任务校验、TLS、假矿池。
+2. 阶段 1：`rx/0` 与默认参数。
+3. 阶段 2：CryptoNight 扩展。
+4. 阶段 3：RandomX 变体。
+5. 阶段 4：Argon2。
+6. 阶段 5：AstroBWT。
+7. 阶段 6：GhostRider 与 Bitcoin Stratum。
+8. 阶段 7：VerusHash。
+9. 阶段 8：yespower / yescrypt。
+10. 阶段 9：KawPow。
+
+后续执行时从阶段 0 开始。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+
+## 阶段记录
+
+| 阶段 | 状态 | 记录 |
+| --- | --- | --- |
+| 0 底座 | 未开始 | |
+| 1 `rx/0` | 未开始 | |
+| 2 CryptoNight 扩展 | 未开始 | |
+| 3 RandomX 变体 | 未开始 | |
+| 4 Argon2 | 未开始 | |
+| 5 AstroBWT | 未开始 | |
+| 6 GhostRider | 未开始 | |
+| 7 VerusHash | 未开始 | |
+| 8 yespower / yescrypt | 未开始 | |
+| 9 KawPow | 未开始 | |
