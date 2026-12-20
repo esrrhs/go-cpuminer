@@ -108,7 +108,7 @@ Verus pools speak Stratum, but their jobs are not Bitcoin jobs. `mining.notify` 
 version(4) prevhash(32) merkle(32) sapling(32) time(4) bits(4) nonce(4) compact-size(solution) solution
 ```
 
-With a 27-byte solution that is 140 bytes, the size the reference header uses. The miner iterates the 4-byte `nonce` at offset 108 and submits `[user, job_id, extranonce2, ntime, nonce]`; the pool-supplied solution stays fixed, which is why a job's nonce range is 2^32. Unlike CryptoNote pools there is no blob-with-variable-nonce-offset, and unlike plain Bitcoin Stratum the difficulty factor is 1 while the hash is the top 64 bits of the VerusHash digest.
+With a 27-byte solution that is 140 bytes, the size the reference header uses. The miner iterates the 4-byte `nonce` at offset 108 and submits `[user, job_id, extranonce2, ntime, nonce]`; the pool-supplied solution stays fixed, which is why a job's nonce range is 2^32. Unlike CryptoNote pools there is no blob-with-variable-nonce-offset, and unlike plain Bitcoin Stratum the difficulty factor is 1 while the hash is the top 64 bits of the VerusHash digest. `-type benchmark -algo verushash` reports roughly 2300 H/s per thread here, so this is a correctness-first implementation rather than a competitive one.
 
 ### Benchmark / test
 

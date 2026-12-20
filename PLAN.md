@@ -338,7 +338,7 @@ VerusHash 面向 CPU，但任务格式不是 CryptoNote blob，也不是普通�
 - 参考实现里的 portable 版本（`*_emu`）在 gcc -O2 下 `_mm_mulhrs_epi16_emu` 会返回 0（局部数组按不同类型返回属于 UB），用它会算出错误的“向量”。本阶段因此以硬件内建路径为准，并在测试注释里写明。
 - 协议：`-protocol verus`。`mining.notify` 按 `[job_id, prevhash, coinb1, coinb2, merkle[], version, nbits, ntime, clean, sapling_root, solution]` 解析，后两项缺省时 sapling root 全 0、solution 取 27 字节全 0；`mining.set_target` 的 32 字节大端 target 通过 `Job.setTarget` 取高 64 位；头部按 `version(4) prevhash(32) merkle(32) sapling(32) time(4) bits(4) nonce(4) compact-size(solution) solution` 拼装，nonce 固定在偏移 108，总长 140 字节；提交 `[user, job_id, extranonce2, ntime, nonce]`。
 - `bitcoin_stratum_test.go` 的 `TestVerusStratumNotifyAndSubmit` 用假矿池覆盖：11 字段任务、9 字段任务（缺省 sapling/solution）、merkle 计算、sapling 与 solution 落位、target 解析、提交字段与被接受 share 计数。
-- 已知限制：矿池侧 solution 在本实现中保持不变，nonce 空间为 2^32；真实 Verus 矿池（如 pool.verus.io）停留在公开文档描述的字段顺序上，本环境无外网，未能用活池验证 share 被接受，这一步留作手工验收；纯 Go 的 VerusHash 每线程约 150 H/s 量级，不做性能对齐。
+- 已知限制：矿池侧 solution 在本实现中保持不变，nonce 空间为 2^32；真实 Verus 矿池（如 pool.verus.io）停留在公开文档描述的字段顺序上，本环境无外网，未能用活池验证 share 被接受，这一步留作手工验收；本机 `-type benchmark -algo verushash` 单线程约 2300 H/s，不做性能对齐。
 
 ### 阶段 7 验收
 

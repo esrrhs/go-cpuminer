@@ -106,7 +106,7 @@ Verus 矿池也用 Stratum，但任务不是比特币任务：`mining.notify` �
 version(4) prevhash(32) merkle(32) sapling(32) time(4) bits(4) nonce(4) compact-size(solution) solution
 ```
 
-solution 取 27 字节时整段正好 140 字节，与参考实现的头部长度一致。矿工只递增偏移 108 的 4 字节 nonce，提交 `[user, job_id, extranonce2, ntime, nonce]`；矿池下发的 solution 保持不变，所以一个任务的 nonce 空间是 2^32。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1，比较的是 VerusHash 摘要的高 64 位。
+solution 取 27 字节时整段正好 140 字节，与参考实现的头部长度一致。矿工只递增偏移 108 的 4 字节 nonce，提交 `[user, job_id, extranonce2, ntime, nonce]`；矿池下发的 solution 保持不变，所以一个任务的 nonce 空间是 2^32。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1，比较的是 VerusHash 摘要的高 64 位。`-type benchmark -algo verushash` 在本机单线程约 2300 H/s，所以这是以正确性为先的实现，不追求速度。
 
 ### 性能测试 / 挖矿测试
 
