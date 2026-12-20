@@ -100,13 +100,23 @@ yescrypt 系列（`yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`）�
 ./go-cpuminer -server <verus 矿池地址> -user <你的 Verus 钱包地址> -pass x -algo verushash -protocol verus
 ```
 
-Verus 矿池也用 Stratum，但任务不是比特币任务：`mining.notify` 在比特币的九个字段之后追加 sapling root 与区块的 solution 字节，`mining.set_target` 直接下发 32 字节大端 target（不是难度标量），参与哈希的头部序列化是：
+Verus 矿池也用 Stratum，但任务不是比特币任务：coinbase 与 merkle 树由矿池自己组装，所以 `mining.notify` 不再给 coinb1/coinb2 与 merkle 分支，而是直接给头部字段；`mining.subscribe` 只回 `[null, extranonce1]`。以下字段在 `pool.verus.io:9999` 上实测确认：
 
 ```
-version(4) prevhash(32) merkle(32) sapling(32) time(4) bits(4) nonce(4) compact-size(solution) solution
+mining.notify: [job_id, version, prevhash, merkleroot, saplingroot, ntime, bits, clean, extra]
+mining.set_target: 32 字节大端份额 target（没有 mining.set_difficulty）
+mining.submit: [user, job_id, ntime, extranonce2, extra]
 ```
 
-solution 取 27 字节时整段正好 140 字节，与参考实现的头部长度一致。矿工只递增偏移 108 的 4 字节 nonce，提交 `[user, job_id, extranonce2, ntime, nonce]`；矿池下发的 solution 保持不变，所以一个任务的 nonce 空间是 2^32。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1，比较的是 VerusHash 摘要的高 64 位。`-type benchmark -algo verushash` 在本机单线程约 2300 H/s，所以这是以正确性为先的实现，不追求速度。
+参与哈希的内容是 140 字节头部加上矿池给的尾部数据：
+
+```
+version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
+```
+
+所有哈希和数值字段都已按头部字节序给出，32 字节 nonce 由 subscribe 返回的 extranonce1（4 字节）与矿工自己的 extranonce2（28 字节）拼成，所以任务的计数器从偏移 112 开始，一个任务覆盖 2^32 个哈希。份额比较按小端 256 位整数，因此实现里只比较摘要的高 64 位。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1。`-type benchmark -algo verushash` 在本机单线程约 2300 H/s，所以这是以正确性为先的实现，不追求速度。
+
+注意：节点在哈希前会把 nSolution 按 compact-size 前缀序列化，而该矿池所用的池端软件是直接把头部与尾部拼接后哈希。本实现跟随矿池，因为接受或拒绝份额的是矿池；如果要直接对接 Verus 节点自带的 getblocktemplate，则需要带前缀的形式。
 
 ### 性能测试 / 挖矿测试
 

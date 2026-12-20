@@ -102,13 +102,23 @@ The yescrypt algorithms (`yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`)
 ./go-cpuminer -server <verus-pool>:<port> -user <your-verus-wallet> -pass x -algo verushash -protocol verus
 ```
 
-Verus pools speak Stratum, but their jobs are not Bitcoin jobs. `mining.notify` appends the final sapling root and the block's solution vector to the nine Bitcoin fields, `mining.set_target` carries the share target as a full 32-byte big-endian number instead of a difficulty, and the serialised header that gets hashed is:
+Verus pools speak Stratum, but their jobs are not Bitcoin jobs. The pool builds the coinbase and the merkle tree itself, so `mining.notify` sends no coinb1/coinb2 and no merkle branches; it sends the finished header fields instead, and `mining.subscribe` answers with just `[null, extranonce1]`. Verified against `pool.verus.io:9999`:
 
 ```
-version(4) prevhash(32) merkle(32) sapling(32) time(4) bits(4) nonce(4) compact-size(solution) solution
+mining.notify: [job_id, version, prevhash, merkleroot, saplingroot, ntime, bits, clean, extra]
+mining.set_target: 32-byte big-endian share target (no mining.set_difficulty)
+mining.submit: [user, job_id, ntime, extranonce2, extra]
 ```
 
-With a 27-byte solution that is 140 bytes, the size the reference header uses. The miner iterates the 4-byte `nonce` at offset 108 and submits `[user, job_id, extranonce2, ntime, nonce]`; the pool-supplied solution stays fixed, which is why a job's nonce range is 2^32. Unlike CryptoNote pools there is no blob-with-variable-nonce-offset, and unlike plain Bitcoin Stratum the difficulty factor is 1 while the hash is the top 64 bits of the VerusHash digest. `-type benchmark -algo verushash` reports roughly 2300 H/s per thread here, so this is a correctness-first implementation rather than a competitive one.
+The hashed header is 140 bytes plus the pool's trailing payload:
+
+```
+version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
+```
+
+All hashes and the numeric fields already arrive in header byte order, and the 32-byte nonce is `extranonce1` (4 bytes, from subscribe) followed by `extranonce2` (28 bytes, swept by the miner), so the job's counter sits at offset 112 and a job covers 2^32 hashes. Shares are compared against the target as a little-endian 256-bit number, which is why the miner only weighs the top 64 bits of the digest. Unlike CryptoNote pools there is no blob with a variable nonce offset, and unlike plain Bitcoin Stratum the difficulty factor is 1. `-type benchmark -algo verushash` reports roughly 2300 H/s per thread here, so this is a correctness-first implementation rather than a competitive one.
+
+Caveat: the daemon serialises `nSolution` with a compact-size length prefix before hashing, while the pool software the live pool is based on hashes header and payload back to back. This miner follows the pool, since the pool is what accepts or rejects shares; mining directly against a Verus daemon would need the prefixed form.
 
 ### Benchmark / test
 

@@ -283,17 +283,18 @@ func TestBitcoinStratumKawPow(t *testing.T) {
 		t.Fatalf("submitJob = %d", got)
 	}
 }
-
 func TestVerusStratumNotifyAndSubmit(t *testing.T) {
+	// Field values copied from a pool.verus.io:9999 mining.notify so the test
+	// pins the layout the live pool uses.
 	const (
-		prevhash   = "f5e31cedfdf0bc98886e0d3bc9bd1727ae8645ee66732e8123e936b49a903b87"
-		coinb1     = "01000000"
-		coinb2     = "ffffffff"
-		branch     = "1111111111111111111111111111111111111111111111111111111111111111"
-		sapling    = "2222222222222222222222222222222222222222222222222222222222222222"
-		solution   = "070707070707070707070707070707070707070707070707070707"
-		target     = "0000000fffff0000000000000000000000000000000000000000000000000000"
-		verusNtime = "5f5e1000"
+		prevhash = "6cc92d009e5c52478d606cda39e4fb581db6a5796067b62a59051e0000000000"
+		merkle   = "63ab50cf23b6ccad8b338ea7c4cc3f6f7b2d3bfdd0a2a1c1c5bd3f0b7f0e2a41"
+		sapling  = "3635b3974567c16454ac1a29c097b835a7326c0fbef4b1bd4bc7c59a4be63326"
+		version  = "04000100"
+		ntime    = "8ad7276b"
+		bits     = "c4542e1b"
+		extra    = "0900000000040400"
+		target   = "0000004000000000000000000000000000000000000000000000000000000000"
 	)
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -324,14 +325,12 @@ func TestVerusStratumNotifyAndSubmit(t *testing.T) {
 
 			switch req.Method {
 			case "mining.subscribe":
+				// Verus pools answer with two fields only: a null subscription
+				// list and extranonce1.
 				enc.Encode(map[string]interface{}{
-					"id": req.Id,
-					"result": []interface{}{
-						[]interface{}{[]string{"mining.set_target", "sub"}},
-						"0f0f0f0f",
-						4,
-					},
-					"error": nil,
+					"id":     req.Id,
+					"result": []interface{}{nil, "0f0f0f0f"},
+					"error":  nil,
 				})
 			case "mining.authorize":
 				enc.Encode(map[string]interface{}{"id": req.Id, "result": true, "error": nil})
@@ -340,27 +339,23 @@ func TestVerusStratumNotifyAndSubmit(t *testing.T) {
 					"method": "mining.set_target",
 					"params": []interface{}{target},
 				})
-				// Verus jobs carry the sapling root and the solution vector after
-				// the nine Bitcoin Stratum fields.
+				// [job_id, version, prevhash, merkleroot, saplingroot, ntime,
+				//  bits, clean, extra]
 				enc.Encode(map[string]interface{}{
 					"id":     nil,
 					"method": "mining.notify",
 					"params": []interface{}{
-						"vjob-1", prevhash, coinb1, coinb2,
-						[]string{branch},
-						"20000000", "1d00ffff", verusNtime, true,
-						sapling, solution,
+						"vjob-1", version, prevhash, merkle, sapling,
+						ntime, bits, true, extra,
 					},
 				})
-				// A bare nine-field job: the sapling root and the solution are then
-				// defaulted so older Verus pool builds keep working.
+				// An eight-field job: pools that do not append extra data.
 				enc.Encode(map[string]interface{}{
 					"id":     nil,
 					"method": "mining.notify",
 					"params": []interface{}{
-						"vjob-2", prevhash, coinb1, coinb2,
-						[]string{branch},
-						"20000000", "1d00ffff", verusNtime, true,
+						"vjob-2", version, prevhash, merkle, sapling,
+						ntime, bits, false,
 					},
 				})
 			case "mining.submit":
@@ -387,37 +382,41 @@ func TestVerusStratumNotifyAndSubmit(t *testing.T) {
 		t.Fatal("no verus job")
 	}
 
-	// 112 fixed header bytes + compact-size byte + 27 solution bytes.
-	if job.id != "vjob-1" || job.size != 140 || job.nonceOffset() != 108 || job.nonce() != 0 {
+	// 140-byte header with a 32-byte nonce, then the pool's extra data.
+	if job.id != "vjob-1" || job.size != 140+len(extra)/2 || job.nonceOffset() != 112 || job.nonce() != 0 {
 		t.Fatalf("job id=%v size=%v noncePos=%v nonce=%v", job.id, job.size, job.nonceOffset(), job.nonce())
 	}
-	if v := binary.LittleEndian.Uint32(job.blob[0:]); v != 0x20000000 {
-		t.Fatalf("version = %x", v)
+	if got := hex.EncodeToString(job.blob[0:4]); got != version {
+		t.Fatalf("version = %s", got)
 	}
-	if nt := binary.LittleEndian.Uint32(job.blob[100:]); nt != 0x5f5e1000 {
-		t.Fatalf("ntime = %x", nt)
+	if got := hex.EncodeToString(job.blob[4:36]); got != prevhash {
+		t.Fatalf("prevhash = %s", got)
 	}
-	if nb := binary.LittleEndian.Uint32(job.blob[104:]); nb != 0x1d00ffff {
-		t.Fatalf("nbits = %x", nb)
+	if got := hex.EncodeToString(job.blob[36:68]); got != merkle {
+		t.Fatalf("merkle root = %s", got)
 	}
 	if got := hex.EncodeToString(job.blob[68:100]); got != sapling {
 		t.Fatalf("sapling root = %s", got)
 	}
-	if job.blob[112] != 27 {
-		t.Fatalf("solution length byte = %d", job.blob[112])
+	if got := hex.EncodeToString(job.blob[100:104]); got != ntime {
+		t.Fatalf("ntime = %s", got)
 	}
-	if got := hex.EncodeToString(job.blob[113:140]); got != solution {
-		t.Fatalf("solution = %s", got)
+	if got := hex.EncodeToString(job.blob[104:108]); got != bits {
+		t.Fatalf("bits = %s", got)
 	}
-	if job.target != 0x0000000fffff0000 {
+	if got := hex.EncodeToString(job.blob[108:112]); got != "0f0f0f0f" {
+		t.Fatalf("extranonce1 in nonce = %s", got)
+	}
+	for i := 112; i < 140; i++ {
+		if job.blob[i] != 0 {
+			t.Fatalf("extranonce2 not zero at %d", i)
+		}
+	}
+	if got := hex.EncodeToString(job.blob[140:job.size]); got != extra {
+		t.Fatalf("extra data = %s", got)
+	}
+	if job.target != 0x0000004000000000 {
 		t.Fatalf("target = %x", job.target)
-	}
-
-	coinbase := mustHex(t, coinb1+"0f0f0f0f"+"00000000"+coinb2)
-	root := sha256d(coinbase)
-	root = sha256d(append(root, mustHex(t, strings.Repeat("11", 32))...))
-	if got := hex.EncodeToString(job.blob[36:68]); got != hex.EncodeToString(root) {
-		t.Fatalf("merkle root = %s, want %x", got, root)
 	}
 
 	var bare *Job
@@ -426,18 +425,8 @@ func TestVerusStratumNotifyAndSubmit(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no bare verus job")
 	}
-	if bare.id != "vjob-2" || bare.size != 140 || bare.blob[112] != 27 {
-		t.Fatalf("bare job id=%v size=%v solLen=%d", bare.id, bare.size, bare.blob[112])
-	}
-	for i := 68; i < 100; i++ {
-		if bare.blob[i] != 0 {
-			t.Fatalf("bare job sapling root not zero at %d", i)
-		}
-	}
-	for i := 113; i < 140; i++ {
-		if bare.blob[i] != 0 {
-			t.Fatalf("bare job solution not zero at %d", i)
-		}
+	if bare.id != "vjob-2" || bare.size != 140 {
+		t.Fatalf("bare job id=%v size=%v", bare.id, bare.size)
 	}
 
 	b.submit(&JobResult{job: job, nonce: 0x11223344})
@@ -447,7 +436,8 @@ func TestVerusStratumNotifyAndSubmit(t *testing.T) {
 		if len(params) != 5 {
 			t.Fatalf("submit params = %v", params)
 		}
-		want := []string{"wallet", "vjob-1", "00000000", verusNtime, "11223344"}
+		// [user, job_id, ntime, extranonce2, extra]
+		want := []string{"wallet", "vjob-1", ntime, "44332211" + strings.Repeat("0", 48), extra}
 		for i, w := range want {
 			var got string
 			if err := json.Unmarshal(params[i], &got); err != nil || got != w {

@@ -26,6 +26,9 @@ type Job struct {
 	target     uint64
 	blob       [kMaxBlobSize]byte
 	noncePos   int
+	// verusExtra is the trailing payload a Verus pool appends to the header when
+	// it hashes a share; it has to be sent back untouched with every submit.
+	verusExtra string
 }
 
 func (j *Job) setBlob(blob string) bool {
