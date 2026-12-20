@@ -391,7 +391,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 3 RandomX 变体 | 部分完成 | 2026-12-20：`rx/wow` 接入 go-randomx 的 `VMConfigWOW`，3 条 RandomWOW 向量通过。`rx/arq`、`rx/sfx`、`rx/keva` 的 VM 参数可以照 xmrig 的 rxconfig 拼出来，但目前没有可核对的参考向量；按本文的规则不提交未经向量验证的哈希，留待补充向量后再做。 |
 | 4 Argon2 | 完成 | 2026-12-20：用 `golang.org/x/crypto/argon2` 实现 `argon2/chukwa`（t=3、m=512 KiB）、`argon2/chukwav2`（t=4、m=1024 KiB）、`argon2/wrkz`（t=4、m=256 KiB），密码是完整 blob、salt 取前 16 字节，与 xmrig 的 `argon2id_hash_raw_ex` 一致。三条 xmrig 向量通过。 |
 | 5 AstroBWT | 完成 | 2026-12-20：按 xmrig 的 astrobwt_dero 实现 Salsa20 keystream、两段计数排序和 SHA3-256，阶段 1 147253 字节，阶段 2 上限按 key 低 20 位扩展。xmrig 向量 `7e8844f2…` 通过。 |
-| 6 GhostRider | 部分完成 | 2026-12-20：Bitcoin Stratum 客户端已完成（`mining.subscribe` / `authorize` / `set_difficulty` / `notify` / `submit`，含 extranonce 与 coinbase 拼装），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`。GhostRider 哈希未实现：需要 15 个 sph 512 位哈希和 6 个 GhostRider 专用 CN 变体（cn/dark 等），gohome 只覆盖经典 CryptoNote 变体。 |
+| 6 GhostRider | 部分完成 | 2026-12-20：Bitcoin Stratum 客户端已完成（`mining.subscribe` / `authorize` / `set_difficulty` / `notify` / `submit`，含 extranonce 与 coinbase 拼装），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`。GhostRider 哈希未实现：需要 15 个 sph 512 位哈希，并且 6 个 GR 专用 CN 变体（cn/dark、cn/dark-lite、cn/fast、cn/lite、cn/turtle、cn/turtle-lite）在 xmrig 里只有 x86 汇编主循环，没有可移植的 C/Go 参考；gohome 只覆盖经典 CryptoNote 变体。 |
 | 7 VerusHash | 未开始 | |
 | 8 yespower / yescrypt | 未开始 | |
 | 9 KawPow | 未开始 | |
