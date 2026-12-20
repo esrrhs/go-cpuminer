@@ -14,9 +14,9 @@
 ## 特性
 
 - 纯 Go 实现，可编译到 Go 支持的任意平台
-- 算法：`rx/0`（RandomX）、`rx/wow`（RandomWOW）、`rx/arq`（RandomARQ）、`rx/sfx`（RandomSFX）、`rx/keva`（RandomKEVA）、`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`、`cn/ccx`、`cn/gpu`、`cn/upx2`、`argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`、`astrobwt`、`yespower`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`gr`
+- 算法：`rx/0`（RandomX）、`rx/wow`（RandomWOW）、`rx/arq`（RandomARQ）、`rx/sfx`（RandomSFX）、`rx/keva`（RandomKEVA）、`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`、`cn/ccx`、`cn/gpu`、`cn/upx2`、`argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`、`astrobwt`、`yespower`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`gr`、`kawpow/rvn`
 - Kryptokrona 的共识算法是 CryptoNight Lite v1，用 `-algo cn-lite/1` 即可
-- 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS；另实现 Bitcoin Stratum（`-protocol bitcoin`）的订阅/授权/任务/提交，但 GhostRider 哈希尚未实现
+- 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS；另实现 Bitcoin Stratum（`-protocol bitcoin`）的订阅/授权/任务/提交，支持 `gr` 与 `kawpow/rvn`
 - RandomX 默认使用 256 MiB cache 和约 2 GiB dataset；`-rx-light` 跳过 dataset，速度会明显变慢
 - 矿池下发尚未实现的算法时直接拒绝任务，不会用错误哈希去提交
 
@@ -77,6 +77,14 @@ HashVault 的 `:443` 使用自签证书：
 ```
 ./go-cpuminer -server blo.pool-pay.com:3393 -user <你的 Haven 钱包地址> -pass x -algo cn-heavy/xhv
 ```
+
+### Ravencoin（KawPow）
+
+```
+./go-cpuminer -server rvn.2miners.com:6060 -user <你的 Ravencoin 钱包地址> -pass x -algo kawpow/rvn -protocol bitcoin
+```
+
+KawPow 在这里的作用是验证算法，不是用 CPU 挖矿：单线程大约 70 H/s，与 GPU 矿机差几个数量级。KawPow 任务带 32 字节 header hash 和区块高度，矿工对 `header_hash || nonce`（8 字节 nonce）做哈希，提交字段是 `[user, job_id, nonce, mix_hash]`；难度只比较哈希高 64 位。
 
 ### 性能测试 / 挖矿测试
 

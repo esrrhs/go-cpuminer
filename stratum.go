@@ -381,7 +381,7 @@ func (s *Stratum) submit(result *JobResult) {
 	atomic.AddUint32(&s.stat.submitJob, 1)
 
 	var nonce_bytes [4]byte
-	binary.LittleEndian.PutUint32(nonce_bytes[:], result.nonce)
+	binary.LittleEndian.PutUint32(nonce_bytes[:], uint32(result.nonce))
 	b, nonce_str := toHex(nonce_bytes[:])
 	if !b {
 		atomic.AddUint32(&s.stat.submitJobFail, 1)

@@ -73,6 +73,11 @@ func (j *Job) setTarget(target string) bool {
 		j.target = 0xFFFFFFFFFFFFFFFF / (0xFFFFFFFF / uint64(binary.LittleEndian.Uint32(raw)))
 	} else if size == 8 {
 		j.target = binary.LittleEndian.Uint64(raw)
+	} else if size == 32 {
+		// KawPow pools send the target as a 32-byte big-endian number. Only the
+		// top 64 bits are compared, the same truncation worker.go uses for the
+		// hash, so shares above 2^64 difficulty are treated as unreachable.
+		j.target = binary.BigEndian.Uint64(raw[:8])
 	}
 
 	j.diff = toDiff(j.target)

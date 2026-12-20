@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,19 @@ type btcJob struct {
 	nbits    string
 	ntime    string
 	branches []string
+}
+
+// kawpowJob is one mining.notify payload from a KawPow pool. The layout was
+// checked against rvn.2miners.com:6060:
+// [job_id, header_hash, seed_hash, target, clean_jobs, height, ...]. The height
+// selects the KawPow cache/DAG epoch and the progpow period, so it is required.
+type kawpowJob struct {
+	id     string
+	header string
+	seed   string
+	target string
+	clean  bool
+	height uint64
 }
 
 type btcResponse struct {
@@ -59,7 +73,9 @@ type BStratum struct {
 	extranonce1 string
 	en2Size     int
 	diff        float64
+	targetHex   string
 	job         *btcJob
+	kpJob       *kawpowJob
 }
 
 func NewBStratum(pool string, alg *Algorithm, user string, pass string, jobs chan *Job, stat *Stat, tlsOn bool, tlsSkipVerify bool) (*BStratum, error) {
@@ -139,16 +155,32 @@ func (b *BStratum) handshake() error {
 		return err
 	}
 
-	// [[["mining.set_difficulty", "id"], ...], "extranonce1", extranonce2_size]
+	// Bitcoin Stratum answers [[["mining.set_difficulty", "id"], ...], "extranonce1", extranonce2_size].
+	// Some pools, rvn.2miners.com among them, drop the subscription list and the
+	// result types vary, so only the string fields are relied on.
 	var sub []json.RawMessage
-	if err := json.Unmarshal(res, &sub); err != nil || len(sub) < 3 {
+	if err := json.Unmarshal(res, &sub); err != nil {
 		return fmt.Errorf("bad subscribe result %s", res)
 	}
-	if err := json.Unmarshal(sub[1], &b.extranonce1); err != nil {
-		return fmt.Errorf("bad extranonce1 %s", sub[1])
+	var strs []string
+	for _, raw := range sub {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			strs = append(strs, s)
+		}
 	}
-	if err := json.Unmarshal(sub[2], &b.en2Size); err != nil || b.en2Size <= 0 {
-		return fmt.Errorf("bad extranonce2 size %s", sub[2])
+	switch {
+	case len(strs) >= 2:
+		b.extranonce1 = strs[0]
+		if n, err := strconv.Atoi(strs[1]); err == nil {
+			b.en2Size = n
+		}
+	case len(strs) == 1 && len(sub) >= 3:
+		b.extranonce1 = strs[0]
+		json.Unmarshal(sub[2], &b.en2Size)
+	}
+	if b.en2Size < 0 {
+		b.en2Size = 0
 	}
 
 	id = b.nextID()
@@ -245,11 +277,123 @@ func (b *BStratum) handle(method string, params json.RawMessage) error {
 		}
 	case "mining.notify":
 		return b.handleNotify(params)
+	case "mining.set_target":
+		// KawPow pools (e.g. rvn.2miners.com) send the share target as a full
+		// 32-byte big-endian hex number instead of a difficulty scalar.
+		var p []string
+		if err := json.Unmarshal(params, &p); err != nil || len(p) == 0 {
+			return fmt.Errorf("bad target %s", params)
+		}
+		b.stateLock.Lock()
+		b.targetHex = p[0]
+		cur := b.job
+		curKP := b.kpJob
+		b.stateLock.Unlock()
+		loggo.Info("BStratum set target %v", p[0])
+		var job *Job
+		var err error
+		if curKP != nil {
+			job, err = b.buildKawPowJob(curKP)
+		} else if cur != nil {
+			job, err = b.buildJob(cur)
+		}
+		if err == nil && job != nil {
+			select {
+			case b.jobs <- job:
+			default:
+				loggo.Warn("BStratum job channel full, drop %v", job.id)
+			}
+		}
 	}
 	return nil
 }
 
+// handleKawPowNotify parses the KawPow mining.notify layout. The pool already
+// hands over the 32-byte header hash, so no coinbase/merkle work is needed.
+func (b *BStratum) handleKawPowNotify(params json.RawMessage) error {
+	var p []json.RawMessage
+	if err := json.Unmarshal(params, &p); err != nil || len(p) < 6 {
+		return fmt.Errorf("bad kawpow notify %s", params)
+	}
+
+	j := &kawpowJob{}
+	for i, dst := range []*string{&j.id, &j.header, &j.seed, &j.target} {
+		if err := json.Unmarshal(p[i], dst); err != nil {
+			return fmt.Errorf("bad kawpow notify field %d", i)
+		}
+	}
+	if err := json.Unmarshal(p[4], &j.clean); err != nil {
+		return fmt.Errorf("bad kawpow clean jobs %s", p[4])
+	}
+	if err := json.Unmarshal(p[5], &j.height); err != nil {
+		var s string
+		if err := json.Unmarshal(p[5], &s); err != nil {
+			return fmt.Errorf("bad kawpow height %s", p[5])
+		}
+		h, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			return fmt.Errorf("bad kawpow height %s", p[5])
+		}
+		j.height = h
+	}
+
+	b.stateLock.Lock()
+	b.kpJob = j
+	if j.target != "" {
+		b.targetHex = j.target
+	}
+	b.stateLock.Unlock()
+
+	job, err := b.buildKawPowJob(j)
+	if err != nil {
+		return err
+	}
+
+	select {
+	case b.jobs <- job:
+	default:
+		loggo.Warn("BStratum job channel full, drop %v", j.id)
+	}
+	return nil
+}
+
+func (b *BStratum) buildKawPowJob(kj *kawpowJob) (*Job, error) {
+	b.stateLock.Lock()
+	targetHex := b.targetHex
+	b.stateLock.Unlock()
+
+	ok, header := fromHex(kj.header)
+	if !ok || len(header) != 32 {
+		return nil, fmt.Errorf("bad kawpow header hash %v", kj.header)
+	}
+
+	// The KawPow blob is the 32-byte header hash followed by the 8-byte
+	// little-endian nonce, which is exactly Job.nonceOffset()/nonceSize().
+	blob := make([]byte, 40)
+	copy(blob, header)
+
+	job := &Job{}
+	job.id = kj.id
+	job.algorithm = b.alg
+	job.height = kj.height
+	job.noncePos = 32
+	if !job.setBlob(hex.EncodeToString(blob)) {
+		return nil, fmt.Errorf("set blob fail")
+	}
+	if !job.setTarget(targetHex) {
+		return nil, fmt.Errorf("bad kawpow target %v", targetHex)
+	}
+	if kj.seed != "" {
+		job.setSeedHash(kj.seed)
+	}
+	return job, nil
+}
+
 func (b *BStratum) handleNotify(params json.RawMessage) error {
+	if b.alg != nil && b.alg.family() == KAWPOW {
+		return b.handleKawPowNotify(params)
+	}
+
 	var p []json.RawMessage
 	if err := json.Unmarshal(params, &p); err != nil || len(p) < 9 {
 		return fmt.Errorf("bad notify %s", params)
@@ -292,6 +436,9 @@ func (b *BStratum) buildJob(bj *btcJob) (*Job, error) {
 	en1, en2Size, diff := b.extranonce1, b.en2Size, b.diff
 	b.stateLock.Unlock()
 
+	if en2Size <= 0 || en1 == "" {
+		return nil, fmt.Errorf("pool did not report extranonce1/size")
+	}
 	en2 := strings.Repeat("0", en2Size*2)
 
 	ok, coinbase := fromHex(bj.coinb1 + en1 + en2 + bj.coinb2)
@@ -357,6 +504,10 @@ func (b *BStratum) submit(jr *JobResult) {
 	if jr == nil || jr.job == nil {
 		return
 	}
+	if jr.job.algorithm.family() == KAWPOW {
+		b.submitKawPow(jr)
+		return
+	}
 
 	b.stateLock.Lock()
 	en2Size := b.en2Size
@@ -373,12 +524,41 @@ func (b *BStratum) submit(jr *JobResult) {
 	atomic.AddUint32(&b.stat.submitJob, 1)
 
 	en2 := strings.Repeat("0", en2Size*2)
-	nonce := fmt.Sprintf("%08x", jr.nonce)
+	nonce := fmt.Sprintf("%08x", uint32(jr.nonce))
 
 	// Bitcoin Stratum pools answer submits asynchronously; do not block the
 	// commit loop waiting for a response.
 	if err := b.write("mining.submit", b.nextID(), []interface{}{b.user, jr.job.id, en2, ntime, nonce}); err != nil {
 		loggo.Error("BStratum submit fail %v", err)
+		atomic.AddUint32(&b.stat.submitJobFail, 1)
+		return
+	}
+}
+
+// submitKawPow sends [user, job_id, nonce, mix_hash]. That is the layout
+// rvn.2miners.com:6060 accepts; a share with a wrong size is answered with a
+// parse error instead of "Low difficulty share".
+func (b *BStratum) submitKawPow(jr *JobResult) {
+	if len(jr.mix) != 32 {
+		loggo.Error("BStratum kawpow submit without mix hash %v", jr.job.id)
+		atomic.AddUint32(&b.stat.submitJobFail, 1)
+		return
+	}
+
+	atomic.AddUint32(&b.stat.submitJob, 1)
+
+	var nonce [8]byte
+	binary.LittleEndian.PutUint64(nonce[:], jr.nonce)
+	ok1, nonceStr := toHex(nonce[:])
+	ok2, mixStr := toHex(jr.mix)
+	if !ok1 || !ok2 {
+		loggo.Error("BStratum kawpow submit toHex fail %v", jr.nonce)
+		atomic.AddUint32(&b.stat.submitJobFail, 1)
+		return
+	}
+
+	if err := b.write("mining.submit", b.nextID(), []interface{}{b.user, jr.job.id, nonceStr, mixStr}); err != nil {
+		loggo.Error("BStratum kawpow submit fail %v", err)
 		atomic.AddUint32(&b.stat.submitJobFail, 1)
 		return
 	}

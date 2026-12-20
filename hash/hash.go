@@ -44,7 +44,7 @@ func loadAlgos() {
 	for name := range yespowerVariants {
 		extra = append(extra, name)
 	}
-	extra = append(extra, cnGPUAlgo, astrobwtAlgo, grAlgo)
+	extra = append(extra, cnGPUAlgo, astrobwtAlgo, grAlgo, kawpowAlgo)
 	for name := range argon2Variants {
 		extra = append(extra, name)
 	}
@@ -86,6 +86,9 @@ func Test(algo string) bool {
 	if algo == grAlgo {
 		return testGhostRider()
 	}
+	if algo == kawpowAlgo {
+		return testKawPow()
+	}
 	if _, ok := yespowerVariants[algo]; ok {
 		return testYespower(algo)
 	}
@@ -120,6 +123,9 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 	if algo == grAlgo {
 		return h.ghostRiderSum(blob)
 	}
+	if algo == kawpowAlgo {
+		return kawpowSum(blob, height)
+	}
 	if v, ok := yespowerVariants[algo]; ok {
 		return yespowerSum(blob, v)
 	}
@@ -133,4 +139,13 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return nil
 	}
 	return h.cn.Sum(blob, algo, height)
+}
+
+// SumMix is Sum plus the digest some pools need next to the hash. Only KawPow
+// reports one (the mix hash); every other algorithm returns a nil mix.
+func (h *Hasher) SumMix(blob []byte, algo string, height uint64, seed []byte) ([]byte, []byte) {
+	if algo == kawpowAlgo {
+		return kawpowSumMix(blob, height)
+	}
+	return h.Sum(blob, algo, height, seed), nil
 }

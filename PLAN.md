@@ -49,12 +49,11 @@
 `algo.go` 已经能解析、但哈希尚未实现的算法：
 
 - `rx/arq`、`rx/sfx`、`rx/keva`（缺少参考向量）
-- `kawpow`
 
 仍待后续阶段处理的协议和默认值：
 
-- CryptoNote Stratum 与 Bitcoin Stratum 客户端均已实现；GhostRider 哈希缺失，Bitcoin Stratum 暂时只能跑通协议。
-- KawPow 的 nonce 偏移已经按 8 字节预留，但没有哈希，也没有对应的矿池协议。
+- CryptoNote Stratum 与 Bitcoin Stratum 客户端均已实现；GhostRider 走 Bitcoin Stratum。
+- KawPow 走 Bitcoin Stratum，哈希、8 字节 nonce 与 submit 字段已在阶段 9 打通。
 - 其余 RandomX 变体只差参数与向量，阶段 3 处理。
 
 2026-12-20 的现场结果：
@@ -136,7 +135,7 @@ RandomX 家族任务缺少合法 `seed_hash` 时，同样丢弃。
 
 - 经典 CryptoNight、RandomX、Argon2、AstroBWT：默认偏移 39，长度 4。
 - `cn/upx2` 的 WrkzCoin 任务：按该币实际布局处理。开工时用活节点或参考矿工核对；uPlexa 仍是偏移 39，WrkzCoin 的公开资料写的是偏移 73。两者不能共用一个写死的偏移。
-- KawPow：保持偏移 32、长度 8，等阶段 9 再真正使用。
+- KawPow：偏移 32、长度 8，blob 就是 32 字节 header hash 加 8 字节 nonce（阶段 9 已启用）。
 
 `kMaxBlobSize` 目前是 408。阶段 0 先统计后续算法的最大 blob，不够就在本阶段放大，避免后面每个算法各改一次。
 
@@ -371,11 +370,22 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 - 增加 KawPow 矿池协议。开工时核对目标池使用的是哪种 Stratum，以及 share 提交需要哪些字段。现有 submit 只发送 nonce 和 result，不够就扩展。
 - 纯 Go 实现以正确为验收标准。性能只记录，不设与 GPU 矿工比较的门槛。
 
+### 阶段 9 实现记录
+
+- 参考实现用 xmrig 的 `KPHash.cpp` 与 libethash 的 cache/DAG 辅助函数编译（MinGW g++），`l1_cache()` 由前 256 个 DAG item 组成。四组向量覆盖 epoch 0 与 epoch 1。
+- 参考程序早期版本在构建完 256 个 DAG item 后多跑了一段按 `dag_sizes` 遍历的循环，越界写坏了堆，导致同一输入每次输出不同；删掉该循环后输出稳定，并与 Go 实现逐位一致。调试期间记录的“参考值”由此全部作废。
+- 矿池协议以 `rvn.2miners.com:6060` 实测为准：`mining.subscribe` 只回两个字段（`extranonce1`、`extranonce2_size`），没有订阅方法列表；份额难度走 `mining.set_target`（32 字节大端 target），而不是 `mining.set_difficulty`。
+- `mining.notify` 为 `[job_id, header_hash, seed_hash, target, clean_jobs, height, ...]`。高度用于算 epoch（`height / 7500`）和 progpow 周期（`height / 3`），因此 KawPow 任务必须带高度。实测高度 4676596 对应的 `seed_hash` 等于 epoch 623 的 seed，验证了高度到 epoch 的映射。
+- `mining.submit` 为 `[user, job_id, nonce(16 hex), mix_hash(64 hex)]`；用错误长度的参数提交会得到解析错误，而正确长度、难度不足的份额返回 `Low difficulty share`，据此确认字段顺序。
+- 单线程实测约 70 H/s。diff 1 的 target 期望 2^32 次哈希，CPU 端不具可行性。
+
 ### 阶段 9 验收
 
 - 向量测试通过。
 - 假矿池能走通 KawPow 任务和提交所需字段。
 - 文档写明这是正确性实现，不作为 CPU 挖矿的推荐算法。
+
+2026-12-20 结果：`hash/kawpow_test.go` 的四条向量与参考实现一致；`TestBitcoinStratumKawPow` 用 2miners 的真实 notify 走通任务解析与 `[user, job_id, nonce, mix_hash]` 提交；`-algo kawpow/rvn -protocol bitcoin` 对 `rvn.2miners.com:6060` 连续拿到高度 4676600、4676601 的任务并正常哈希，单线程约 70 H/s；README 与 README_CN 已写明这只是正确性实现。
 
 ## 每个阶段的共同完成标准
 
@@ -402,7 +412,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 9. 阶段 8：yespower / yescrypt。
 10. 阶段 9：KawPow。
 
-阶段 0、阶段 1、阶段 2、阶段 3、阶段 4、阶段 5、阶段 6 已完成，阶段 8 部分完成。后续补阶段 8 的 yescrypt 变体，再进入阶段 7、9。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0、阶段 1、阶段 2、阶段 3、阶段 4、阶段 5、阶段 6、阶段 9 已完成，阶段 8 部分完成。后续补阶段 8 的 yescrypt 变体，再进入阶段 7。若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -417,4 +427,4 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 6 GhostRider | 完成 | 2026-12-20：Bitcoin Stratum 客户端完成（subscribe/authorize/set_difficulty/notify/submit，含 extranonce、coinbase、merkle、80 字节头），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`；难度换算修正为 `0xffff * 2^16 / diff`，并支持 `set_difficulty` 晚到重建任务。GhostRider 哈希完成：15 个 512 位核心哈希（13 个来自 Apache-2.0 的 go-hash 并与 Raptoreum sphlib 逐一对比，JH-512 与 CubeHash-512 按 sphlib 移植到 `hash/jh512.go`、`hash/cubehash512.go`）、6 个 GhostRider CN 变体（`cn/gr-*`，加入 variant 1 tweak 与独立掩码，与 Raptoreum `cn_slow_hash` 六组输出一致）、18 轮索引选择与轮换按 Raptoreum `HashGR()` 实现；整链向量取自 xmrig `test_output_gr`。活池 `pool.us.woolypooly.com:3110` 用有效 RTM 地址完成 authorize，收到 `set_difficulty 0.5` 与连续 `gr` 任务。 |
 | 7 VerusHash | 未开始 | |
 | 8 yespower / yescrypt | 部分完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`，15 条向量全部通过，并在 Sugarchain 活池完成真实登录与 share 校验。尚未覆盖 yescrypt 原版（非 yespower）变体的活池。 |
-| 9 KawPow | 未开始 | |
+| 9 KawPow | 完成 | 2026-12-20：`hash/kawpow.go` 纯 Go 移植 KPHash/KPCache 与 libethash 的 cache、DAG item4，四组参考向量（epoch 0 与 epoch 1）通过。参考程序最初越界写坏堆，输出随机，导致调试多花一轮；修好后与 Go 逐位一致。协议按 `rvn.2miners.com:6060` 实测实现：notify 取 `[job_id, header_hash, seed_hash, target, clean, height]`，支持 `mining.set_target` 的 32 字节 target，submit 发送 `[user, job_id, nonce, mix_hash]`，worker 因此改为 8 字节 nonce 并回传 mix hash。假矿池测试与真实池登录（高度 4676600/4676601）均通过，单线程约 70 H/s，文档标注为正确性实现。 |

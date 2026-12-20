@@ -154,6 +154,126 @@ func TestBitcoinStratumNotifyAndSubmit(t *testing.T) {
 	}
 }
 
+func TestBitcoinStratumKawPow(t *testing.T) {
+	// Format and values captured from rvn.2miners.com:6060.
+	const (
+		headerHash = "4469862c998c7b4fb5ee57e5e106c17a270c4e058d83cf730b6e6234ab781fdc"
+		seedHash   = "c6313f14198fbbd25c06674f47156a67478f6706a41ca58b9b61d2bf1036346b"
+		target     = "00000000ffff0000000000000000000000000000000000000000000000000000"
+		height     = 4676596
+	)
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+
+	submits := make(chan []json.RawMessage, 4)
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		enc := json.NewEncoder(conn)
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			var req struct {
+				Id     int               `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+				continue
+			}
+
+			switch req.Method {
+			case "mining.subscribe":
+				enc.Encode(map[string]interface{}{
+					"id": req.Id,
+					"result": []interface{}{
+						[]interface{}{[]string{"mining.set_target", "sub"}},
+						"00b854a8",
+						98,
+					},
+					"error": nil,
+				})
+			case "mining.authorize":
+				enc.Encode(map[string]interface{}{"id": req.Id, "result": true, "error": nil})
+				enc.Encode(map[string]interface{}{
+					"id":     nil,
+					"method": "mining.set_target",
+					"params": []interface{}{target},
+				})
+				enc.Encode(map[string]interface{}{
+					"id":     nil,
+					"method": "mining.notify",
+					"params": []interface{}{
+						"d985", headerHash, seedHash, target, true, height, "1b0d1187",
+					},
+				})
+			case "mining.submit":
+				submits <- req.Params
+			}
+		}
+	}()
+
+	jobs := make(chan *Job, 4)
+	stat := &Stat{}
+	b, err := NewBStratum(l.Addr().String(), NewAlgorithm("kawpow/rvn"), "wallet", "x", jobs, stat, false, false)
+	if err != nil {
+		t.Fatalf("new bstratum: %v", err)
+	}
+
+	var job *Job
+	select {
+	case job = <-jobs:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no kawpow job")
+	}
+
+	if job.id != "d985" || job.size != 40 || job.nonceOffset() != 32 || job.nonceSize() != 8 {
+		t.Fatalf("job id=%v size=%v noncePos=%v nonceSize=%v", job.id, job.size, job.nonceOffset(), job.nonceSize())
+	}
+	if job.height != height {
+		t.Fatalf("height = %d", job.height)
+	}
+	if hex.EncodeToString(job.blob[0:32]) != headerHash {
+		t.Fatalf("header hash = %x", job.blob[0:32])
+	}
+	if job.nonce() != 0 {
+		t.Fatalf("nonce = %x, want zero so the pool nonce space stays usable", job.nonce())
+	}
+	// The 32-byte target is compared through its top 64 bits.
+	if job.target != 0x00000000ffff0000 {
+		t.Fatalf("target = %x", job.target)
+	}
+
+	b.submit(&JobResult{job: job, nonce: 0x1122334455667788, mix: mustHex(t, strings.Repeat("ab", 32))})
+
+	select {
+	case params := <-submits:
+		if len(params) != 4 {
+			t.Fatalf("submit params = %v", params)
+		}
+		want := []string{"wallet", "d985", "8877665544332211", strings.Repeat("ab", 32)}
+		for i, w := range want {
+			var got string
+			if err := json.Unmarshal(params[i], &got); err != nil || got != w {
+				t.Fatalf("submit param %d = %s, want %s", i, params[i], w)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no submit received")
+	}
+
+	if got := atomic.LoadUint32(&stat.submitJob); got != 1 {
+		t.Fatalf("submitJob = %d", got)
+	}
+}
+
 func mustHex(t *testing.T, s string) []byte {
 	t.Helper()
 	b, err := hex.DecodeString(s)

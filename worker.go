@@ -41,9 +41,10 @@ func (w *Worker) start() {
 		for w.wj.seq == gSequence {
 			job := w.wj.currentJob()
 			currentJobNonces := w.wj.nonce0()
+			currentJobNonces1 := w.wj.nonce1()
 
 			algo := job.algorithm.supportAlgoName()
-			sum := cy.Sum(w.wj.blob()[0:job.size], algo, job.height, job.seed)
+			sum, mix := cy.SumMix(w.wj.blob()[0:job.size], algo, job.height, job.seed)
 
 			if !w.nextRound() {
 				break
@@ -54,7 +55,8 @@ func (w *Worker) start() {
 
 			value := binary.LittleEndian.Uint64(sum[24:])
 			if value < job.target {
-				w.submit(job, currentJobNonces, sum)
+				nonce := uint64(currentJobNonces) | uint64(currentJobNonces1)<<32
+				w.submit(job, nonce, mix, sum)
 			}
 
 			atomic.AddUint32(&w.stat.hash, 1)
@@ -83,11 +85,12 @@ func (w *Worker) done(job *Job) {
 	loggo.Debug("worker job done %v", job.id)
 }
 
-func (w *Worker) submit(job *Job, nonces uint32, hash []byte) {
+func (w *Worker) submit(job *Job, nonces uint64, mix []byte, hash []byte) {
 	loggo.Debug("worker job submit %v %v", job.id, nonces)
 	jr := &JobResult{}
 	jr.job = job
 	jr.nonce = nonces
+	jr.mix = mix
 	copy(jr.hash[:], hash)
 	w.result <- jr
 }
