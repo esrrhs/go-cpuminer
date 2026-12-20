@@ -229,8 +229,20 @@ func (b *BStratum) handle(method string, params json.RawMessage) error {
 		}
 		b.stateLock.Lock()
 		b.diff = p[0]
+		cur := b.job
 		b.stateLock.Unlock()
 		loggo.Info("BStratum set difficulty %v", p[0])
+		// Rebuild the current job so the new difficulty takes effect even if
+		// set_difficulty arrives after mining.notify.
+		if cur != nil {
+			if job, err := b.buildJob(cur); err == nil {
+				select {
+				case b.jobs <- job:
+				default:
+					loggo.Warn("BStratum job channel full, drop %v", job.id)
+				}
+			}
+		}
 	case "mining.notify":
 		return b.handleNotify(params)
 	}
@@ -322,13 +334,23 @@ func (b *BStratum) buildJob(bj *btcJob) (*Job, error) {
 		return nil, fmt.Errorf("set blob fail")
 	}
 
-	d := uint64(diff)
-	if d == 0 {
-		d = 1
-	}
-	job.target = ^uint64(0) / d
-	job.diff = d
+	// Bitcoin difficulty 1 target is 0xffff * 2^208. Comparing the top 64
+	// bits of the hash (sum[24:] as little endian) uses the same value
+	// shifted down by 2^192, i.e. 0xffff * 2^16 / difficulty.
+	job.target = btcTarget(diff)
+	job.diff = toDiff(job.target)
 	return job, nil
+}
+
+func btcTarget(diff float64) uint64 {
+	if diff <= 0 {
+		return ^uint64(0)
+	}
+	t := 4294901760.0 / diff
+	if t < 1 {
+		return 1
+	}
+	return uint64(t)
 }
 
 func (b *BStratum) submit(jr *JobResult) {

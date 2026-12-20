@@ -18,7 +18,7 @@
 
 ## 现状
 
-阶段 0 提交 `2dcec3d`；阶段 1、2、4、5 已完成，阶段 3、6 部分完成。后续继续阶段 6 的 GhostRider 哈希，再进入阶段 7。
+阶段 0 提交 `2dcec3d`；阶段 1、2、4、5 已完成，阶段 3、6 部分完成，阶段 8 的 yespower 部分完成。后续继续阶段 6 的 GhostRider 哈希，再进入阶段 7。
 
 当前能计算的算法：
 
@@ -26,6 +26,7 @@
   `cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
 - 本仓库实现的 CryptoNight 扩展：`cn/ccx`、`cn/upx2`、`cn/gpu`
 - Argon2id 家族：`argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`
+- 本仓库实现的 yespower：`yespower`（1.0，N=2048，r=32）、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`
 - `rx/0`、`rx/wow`，本仓库基于 `git.gammaspectra.live/P2Pool/go-randomx/v5` 实现，走 CryptoNote Stratum。
 
 阶段 0 已经落地的底座：
@@ -333,6 +334,15 @@ VerusHash 面向 CPU，但任务格式不是 CryptoNote blob，也不是普通�
 
 没有活池的变体可以不做。新增变体时先更新本计划的清单，再写代码。
 
+### 阶段 8 进展
+
+已实现（`hash/yespower.go`）：
+
+- 纯 Go 移植 openwall/yespower 的参考实现，覆盖 yescrypt 0.5 与 yespower 1.0 两种版本，包含 salsa20/8（1.0 为 salsa20/2）、`blockmix_salsa`、`blockmix_pwxform`、`pwxform`、`smix1`/`smix2` 与 PBKDF2/HMAC 收尾。
+- 已注册变体：`yespower`（1.0，N=2048，r=32）、`yespower-sugar`（1.0，2048/32，Sugarchain 主网个人化）、`yespower-cryply`（0.5，4096/16，"Client Key"）、`yespower-jagar`（0.5，4096/24，"Jagaricoin"）、`yespower-wavi`（0.5，4096/32，"WaviBanana"）、`yespower-bsty`（0.5，2048/8，输入本身作为个人化）。
+- `hash/yespower_test.go` 覆盖上游 `tests.c` 的 14 组向量（5 组 0.5、9 组 1.0）与 1 组 Sugarchain 主网参数向量，全部由 gcc 编译上游参考实现生成，生成方法写在测试注释里。
+- 未纳入 `yespower-r16` 与 `yespowerTIDE`：开源参考实现里没有它们的参数定义，需要先确认目标币的具体 N/r/个人化，再按计划补向量与代码。
+
 ### 阶段 8 验收
 
 - 纳入的每个变体都有向量测试。
@@ -391,7 +401,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 | 3 RandomX 变体 | 部分完成 | 2026-12-20：`rx/wow` 接入 go-randomx 的 `VMConfigWOW`，3 条 RandomWOW 向量通过。`rx/arq`、`rx/sfx`、`rx/keva` 的 VM 参数可以照 xmrig 的 rxconfig 拼出来，但目前没有可核对的参考向量；按本文的规则不提交未经向量验证的哈希，留待补充向量后再做。 |
 | 4 Argon2 | 完成 | 2026-12-20：用 `golang.org/x/crypto/argon2` 实现 `argon2/chukwa`（t=3、m=512 KiB）、`argon2/chukwav2`（t=4、m=1024 KiB）、`argon2/wrkz`（t=4、m=256 KiB），密码是完整 blob、salt 取前 16 字节，与 xmrig 的 `argon2id_hash_raw_ex` 一致。三条 xmrig 向量通过。 |
 | 5 AstroBWT | 完成 | 2026-12-20：按 xmrig 的 astrobwt_dero 实现 Salsa20 keystream、两段计数排序和 SHA3-256，阶段 1 147253 字节，阶段 2 上限按 key 低 20 位扩展。xmrig 向量 `7e8844f2…` 通过。 |
-| 6 GhostRider | 部分完成 | 2026-12-20：Bitcoin Stratum 客户端已完成（`mining.subscribe` / `authorize` / `set_difficulty` / `notify` / `submit`，含 extranonce 与 coinbase 拼装），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`。GhostRider 哈希未实现：需要 15 个 sph 512 位哈希，并且 6 个 GR 专用 CN 变体（cn/dark、cn/dark-lite、cn/fast、cn/lite、cn/turtle、cn/turtle-lite）在 xmrig 里只有 x86 汇编主循环，没有可移植的 C/Go 参考；gohome 只覆盖经典 CryptoNote 变体。 |
+| 6 GhostRider | 部分完成 | 2026-12-20：Bitcoin Stratum 客户端已完成（`mining.subscribe` / `authorize` / `set_difficulty` / `notify` / `submit`，含 extranonce 与 coinbase 拼装），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`。2026-12-20 在 Sugarchain 活池 `stratum.mofumofu.me:3391` 完成真实登录：subscribe/authorize 通过，收到 `set_difficulty 0.01` 与任务，矿池会校验提交并回 `low difficulty share`。同时修正 Bitcoin Stratum 的难度换算：原先 `uint64(diff)` 会把 0.01 截断成 0 并退化为 diff=1，现按 `0xffff * 2^16 / diff` 计算 64 位目标，并在 `set_difficulty` 晚于 `mining.notify` 时重建任务。GhostRider 哈希未实现：需要 15 个 sph 512 位哈希，并且 6 个 GR 专用 CN 变体（cn/dark、cn/dark-lite、cn/fast、cn/lite、cn/turtle、cn/turtle-lite）在 xmrig 里只有 x86 汇编主循环，没有可移植的 C/Go 参考；gohome 只覆盖经典 CryptoNote 变体。 |
 | 7 VerusHash | 未开始 | |
-| 8 yespower / yescrypt | 未开始 | |
+| 8 yespower / yescrypt | 部分完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`，14 条上游 tests.c 向量全部通过。已用 `nomp.mofumofu.me`（Sugarchain，YespowerSUGAR）完成真实登录验证。`yespower-r16`、`yespowerTIDE` 与 yescrypt 现存活池变体尚未纳入（缺参数定义/活池确认）。 |
 | 9 KawPow | 未开始 | |

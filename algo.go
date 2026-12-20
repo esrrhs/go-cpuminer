@@ -7,38 +7,44 @@ import (
 )
 
 const (
-	INVALID       = iota
-	CN_0          // "cn/0"             CryptoNight (original).
-	CN_1          // "cn/1"             CryptoNight variant 1 also known as Monero7 and CryptoNightV7.
-	CN_2          // "cn/2"             CryptoNight variant 2.
-	CN_R          // "cn/r"             CryptoNightR (Monero's variant 4).
-	CN_FAST       // "cn/fast"          CryptoNight variant 1 with half iterations.
-	CN_HALF       // "cn/half"          CryptoNight variant 2 with half iterations (Masari/Torque).
-	CN_XAO        // "cn/xao"           CryptoNight variant 0 (modified Alloy only).
-	CN_RTO        // "cn/rto"           CryptoNight variant 1 (modified Arto only).
-	CN_RWZ        // "cn/rwz"           CryptoNight variant 2 with 3/4 iterations and reversed shuffle operation (Graft).
-	CN_ZLS        // "cn/zls"           CryptoNight variant 2 with 3/4 iterations (Zelerius).
-	CN_DOUBLE     // "cn/double"        CryptoNight variant 2 with double iterations (X-CASH).
-	CN_LITE_0     // "cn-lite/0"        CryptoNight-Lite variant 0.
-	CN_LITE_1     // "cn-lite/1"        CryptoNight-Lite variant 1.
-	CN_HEAVY_0    // "cn-heavy/0"       CryptoNight-Heavy (4 MB).
-	CN_HEAVY_TUBE // "cn-heavy/tube"    CryptoNight-Heavy (modified TUBE only).
-	CN_HEAVY_XHV  // "cn-heavy/xhv"     CryptoNight-Heavy (modified Haven Protocol only).
-	CN_PICO_0     // "cn-pico"          CryptoNight-Pico
-	CN_PICO_TLO   // "cn-pico/tlo"      CryptoNight-Pico (TLO)
-	CN_CCX        // "cn/ccx"           Conceal (CCX)
-	CN_GPU        // "cn/gpu"           CryptoNight-GPU (Conceal, Ryo)
-	CN_UPX2       // "cn/upx2"          uPlexa (UPX2)
-	RX_0          // "rx/0"             RandomX (reference configuration).
-	RX_WOW        // "rx/wow"           RandomWOW (Wownero).
-	RX_ARQ        // "rx/arq"           RandomARQ (Arqma).
-	RX_SFX        // "rx/sfx"           RandomSFX (Safex Cash).
-	RX_KEVA       // "rx/keva"          RandomKEVA (Keva).
-	AR2_CHUKWA    // "argon2/chukwa"    Argon2id (Chukwa).
-	AR2_CHUKWA_V2 // "argon2/chukwav2"  Argon2id (Chukwa v2).
-	AR2_WRKZ      // "argon2/wrkz"      Argon2id (WRKZ)
-	ASTROBWT_DERO // "astrobwt"         AstroBWT (Dero)
-	KAWPOW_RVN    // "kawpow/rvn"       KawPow (RVN)
+	INVALID        = iota
+	CN_0           // "cn/0"             CryptoNight (original).
+	CN_1           // "cn/1"             CryptoNight variant 1 also known as Monero7 and CryptoNightV7.
+	CN_2           // "cn/2"             CryptoNight variant 2.
+	CN_R           // "cn/r"             CryptoNightR (Monero's variant 4).
+	CN_FAST        // "cn/fast"          CryptoNight variant 1 with half iterations.
+	CN_HALF        // "cn/half"          CryptoNight variant 2 with half iterations (Masari/Torque).
+	CN_XAO         // "cn/xao"           CryptoNight variant 0 (modified Alloy only).
+	CN_RTO         // "cn/rto"           CryptoNight variant 1 (modified Arto only).
+	CN_RWZ         // "cn/rwz"           CryptoNight variant 2 with 3/4 iterations and reversed shuffle operation (Graft).
+	CN_ZLS         // "cn/zls"           CryptoNight variant 2 with 3/4 iterations (Zelerius).
+	CN_DOUBLE      // "cn/double"        CryptoNight variant 2 with double iterations (X-CASH).
+	CN_LITE_0      // "cn-lite/0"        CryptoNight-Lite variant 0.
+	CN_LITE_1      // "cn-lite/1"        CryptoNight-Lite variant 1.
+	CN_HEAVY_0     // "cn-heavy/0"       CryptoNight-Heavy (4 MB).
+	CN_HEAVY_TUBE  // "cn-heavy/tube"    CryptoNight-Heavy (modified TUBE only).
+	CN_HEAVY_XHV   // "cn-heavy/xhv"     CryptoNight-Heavy (modified Haven Protocol only).
+	CN_PICO_0      // "cn-pico"          CryptoNight-Pico
+	CN_PICO_TLO    // "cn-pico/tlo"      CryptoNight-Pico (TLO)
+	CN_CCX         // "cn/ccx"           Conceal (CCX)
+	CN_GPU         // "cn/gpu"           CryptoNight-GPU (Conceal, Ryo)
+	CN_UPX2        // "cn/upx2"          uPlexa (UPX2)
+	RX_0           // "rx/0"             RandomX (reference configuration).
+	RX_WOW         // "rx/wow"           RandomWOW (Wownero).
+	RX_ARQ         // "rx/arq"           RandomARQ (Arqma).
+	RX_SFX         // "rx/sfx"           RandomSFX (Safex Cash).
+	RX_KEVA        // "rx/keva"          RandomKEVA (Keva).
+	AR2_CHUKWA     // "argon2/chukwa"    Argon2id (Chukwa).
+	AR2_CHUKWA_V2  // "argon2/chukwav2"  Argon2id (Chukwa v2).
+	AR2_WRKZ       // "argon2/wrkz"      Argon2id (WRKZ)
+	ASTROBWT_DERO  // "astrobwt"         AstroBWT (Dero)
+	YESPOWER       // "yespower"         yespower 1.0, N=2048, r=32
+	YESPOWER_CRY   // "yespower-cryply"  yespower 0.5, N=4096, r=16 (Cryply)
+	YESPOWER_JAG   // "yespower-jagar"   yespower 0.5, N=4096, r=24 (Jagaricoin)
+	YESPOWER_WAVI  // "yespower-wavi"    yespower 0.5, N=4096, r=32 (WaviBanana)
+	YESPOWER_BSTY  // "yespower-bsty"    yespower 0.5, N=2048, r=8 (input as personalization)
+	YESPOWER_SUGAR // "yespower-sugar"  yespower 1.0, N=2048, r=32 (Sugarchain)
+	KAWPOW_RVN     // "kawpow/rvn"       KawPow (RVN)
 	MAX
 )
 
@@ -51,6 +57,7 @@ const (
 	RANDOM_X
 	ARGON2
 	ASTROBWT
+	YESPOWER_FAMILY
 	KAWPOW
 )
 
@@ -121,6 +128,12 @@ var algorithm_names = []AlgoName{
 	{"argon2/wrkz", "", AR2_WRKZ},
 	{"astrobwt", "", ASTROBWT_DERO},
 	{"astrobwt/dero", "", ASTROBWT_DERO},
+	{"yespower", "", YESPOWER},
+	{"yespower-cryply", "yespower-cry", YESPOWER_CRY},
+	{"yespower-jagar", "yespower-jagar", YESPOWER_JAG},
+	{"yespower-wavi", "yespower-wavi", YESPOWER_WAVI},
+	{"yespower-bsty", "yespower-bsty", YESPOWER_BSTY},
+	{"yespower-sugar", "yespower-sugar", YESPOWER_SUGAR},
 	{"kawpow", "", KAWPOW_RVN},
 	{"kawpow/rvn", "", KAWPOW_RVN},
 	{"cryptonight/ccx", "cn/ccx", CN_CCX},
@@ -162,6 +175,8 @@ func (a *Algorithm) family() int {
 		return ARGON2
 	case ASTROBWT_DERO:
 		return ASTROBWT
+	case YESPOWER, YESPOWER_CRY, YESPOWER_JAG, YESPOWER_WAVI, YESPOWER_BSTY, YESPOWER_SUGAR:
+		return YESPOWER_FAMILY
 	case KAWPOW_RVN:
 		return KAWPOW
 	default:
@@ -249,6 +264,18 @@ func (a *Algorithm) hashName() string {
 		return "argon2/wrkz"
 	case ASTROBWT_DERO:
 		return "astrobwt"
+	case YESPOWER:
+		return "yespower"
+	case YESPOWER_CRY:
+		return "yespower-cryply"
+	case YESPOWER_JAG:
+		return "yespower-jagar"
+	case YESPOWER_WAVI:
+		return "yespower-wavi"
+	case YESPOWER_BSTY:
+		return "yespower-bsty"
+	case YESPOWER_SUGAR:
+		return "yespower-sugar"
 	case KAWPOW_RVN:
 		return "kawpow/rvn"
 	default:

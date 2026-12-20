@@ -37,8 +37,11 @@ func loadAlgos() {
 		algoSet[name] = struct{}{}
 	}
 
-	extra := make([]string, 0, len(cnExtVariants)+len(rxConfigs)+len(argon2Variants)+2)
+	extra := make([]string, 0, len(cnExtVariants)+len(rxConfigs)+len(argon2Variants)+len(yespowerVariants)+2)
 	for name := range cnExtVariants {
+		extra = append(extra, name)
+	}
+	for name := range yespowerVariants {
 		extra = append(extra, name)
 	}
 	extra = append(extra, cnGPUAlgo, astrobwtAlgo)
@@ -80,6 +83,9 @@ func Test(algo string) bool {
 	if algo == astrobwtAlgo {
 		return testAstroBWT()
 	}
+	if _, ok := yespowerVariants[algo]; ok {
+		return testYespower(algo)
+	}
 	if _, ok := argon2Variants[algo]; ok {
 		return testArgon2(algo)
 	}
@@ -107,6 +113,9 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 	}
 	if algo == astrobwtAlgo {
 		return astrobwtSum(blob)
+	}
+	if v, ok := yespowerVariants[algo]; ok {
+		return yespowerSum(blob, v)
 	}
 	if _, ok := argon2Variants[algo]; ok {
 		return argon2Sum(algo, blob)

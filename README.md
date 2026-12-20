@@ -16,7 +16,7 @@ CPU miner written in pure Go.
 ## Features
 
 - Pure Go, builds on any platform Go supports
-- Algorithms: `rx/0` (RandomX), `rx/wow` (RandomWOW), `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`, `cn/ccx`, `cn/gpu`, `cn/upx2`, `argon2/chukwa`, `argon2/chukwav2`, `argon2/wrkz`, `astrobwt`
+- Algorithms: `rx/0` (RandomX), `rx/wow` (RandomWOW), `cn/0`, `cn/1`, `cn/2`, `cn/r`, `cn/fast`, `cn/half`, `cn/xao`, `cn/rto`, `cn/rwz`, `cn/zls`, `cn/double`, `cn-lite/0`, `cn-lite/1`, `cn-heavy/0`, `cn-heavy/tube`, `cn-heavy/xhv`, `cn-pico`, `cn-pico/tlo`, `cn/ccx`, `cn/gpu`, `cn/upx2`, `argon2/chukwa`, `argon2/chukwav2`, `argon2/wrkz`, `astrobwt`, `yespower`, `yespower-cryply`, `yespower-jagar`, `yespower-wavi`, `yespower-bsty`, `yespower-sugar`
 - Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
 - Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) is implemented for `mining.subscribe`/`authorize`/`notify`/`submit`, but GhostRider hashing is not available yet
 - RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
