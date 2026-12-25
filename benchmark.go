@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/esrrhs/gohome/loggo"
@@ -10,7 +11,7 @@ import (
 )
 
 type Benchmark struct {
-	exit  bool
+	exit  atomic.Bool
 	once  bool
 	algos []*Algorithm
 }
@@ -43,7 +44,7 @@ func NewBenchmark(algo string) (*Benchmark, error) {
 }
 
 func (b *Benchmark) Stop() {
-	b.exit = true
+	b.exit.Store(true)
 }
 
 func (b *Benchmark) Run() {
@@ -55,7 +56,7 @@ func (b *Benchmark) Run() {
 		input[i] = byte(i)
 	}
 
-	for !b.exit {
+	for !b.exit.Load() {
 		for _, al := range b.algos {
 			name := al.supportAlgoName()
 			// A fresh Hasher per algorithm drops the previous one's caches, so
@@ -67,7 +68,7 @@ func (b *Benchmark) Run() {
 			cy.Sum(input, name, 0, hash.TestKey)
 			start := time.Now()
 			n := 0
-			for !b.exit {
+			for !b.exit.Load() {
 				cy.Sum(input, name, 0, hash.TestKey)
 				n++
 				if time.Since(start) >= 8*time.Second {
@@ -80,11 +81,11 @@ func (b *Benchmark) Run() {
 			}
 			speed := float64(n) / elapse
 			loggo.Info("Benchmark Algo=%v HashSpeed=%.2f/s", name, speed)
-			if b.exit {
+			if b.exit.Load() {
 				break
 			}
 		}
-		if b.once || b.exit {
+		if b.once || b.exit.Load() {
 			break
 		}
 	}

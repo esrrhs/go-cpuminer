@@ -1,10 +1,12 @@
 package main
 
 import (
+	"sync/atomic"
+	"time"
+
 	"github.com/esrrhs/gohome/common"
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/pkg/errors"
-	"time"
 
 	"github.com/esrrhs/go-cpuminer/hash"
 )
@@ -20,7 +22,7 @@ type Miner struct {
 	staleShares   uint64
 	invalidShares uint64
 
-	exit bool
+	exit atomic.Bool
 
 	pool    poolClient
 	workers []*Worker
@@ -118,7 +120,7 @@ func NewMiner(servers []string, algo string, usrname string, password string, th
 }
 
 func (m *Miner) Stop() {
-	m.exit = true
+	m.exit.Store(true)
 	if m.pool != nil {
 		m.pool.Close()
 	}
@@ -126,7 +128,7 @@ func (m *Miner) Stop() {
 
 func (m *Miner) Run() {
 	start := time.Now()
-	for !m.exit {
+	for !m.exit.Load() {
 		if time.Now().Sub(start) > time.Minute {
 			elapse := time.Now().Sub(start)
 			start = time.Now()

@@ -18,7 +18,7 @@ const (
 )
 
 type Tester struct {
-	exit bool
+	exit atomic.Bool
 	algo *Algorithm
 }
 
@@ -42,7 +42,7 @@ func NewTester(alname string) (*Tester, error) {
 }
 
 func (t *Tester) Stop() {
-	t.exit = true
+	t.exit.Store(true)
 }
 
 func (t *Tester) Run() {
@@ -66,7 +66,7 @@ func (t *Tester) Run() {
 
 	start := time.Now()
 
-	for !t.exit {
+	for !t.exit.Load() {
 		job := wj.currentJob()
 		currentJobNonces := wj.nonce0()
 
