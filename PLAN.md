@@ -483,7 +483,7 @@ KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 C
 - 失败判定：同一矿池连续失败 3 次即切换。失败包括拨号/登录错误、连接断开，以及连续 3 个份额被拒绝；中间有一个份额被接受就清零。份额被拒触发的切换用 `forceSwitch` 标记，避免先把同一个池重连一遍。
 - 退避：从 1s 起翻倍、上限 60s；连接稳定保持 30s 后退避回到 1s。日志用 `pool closed the connection` 与 `network error: ...` 区分对端主动断开与网络错误。
 - 假矿池测试：`TestFailoverSkipsDeadPool`（第一个地址拒绝连接、第二个正常下发任务）、`TestFailoverRetriesAfterAllPoolsDown`（全部失败后按退避重试，池恢复后自动接上）、`TestFailoverDropsPoolAfterRejections`（连续 3 个拒绝换池，中间接受一次会清零）。
-- 稳定性：新增 `TestMinerStability`（默认 1800 秒，`CPUMINER_STABILITY=1` 才跑，需加 `-timeout 45m`），每 30 秒打印 goroutine 数、堆占用与算力，最后断言 goroutine 不增长、末段算力不低于首段的一半。已观察到的数据：2 线程 + 假矿池每 30 秒换任务，前 10 分钟 goroutine 恒为 13、堆 11–15 MB 无增长、约 77–87 H/s，每秒千分之一目标下持续有份额提交（约每 30 秒 1 个）。完整 30 分钟数值在跑完后补记。
+- 稳定性：新增 `TestMinerStability`（默认 1800 秒，`CPUMINER_STABILITY=1` 才跑，需加 `-timeout 45m`），每 30 秒打印 goroutine 数、堆占用与算力，最后断言 goroutine 不增长、末段算力不低于首段的一半。完整 30 分钟实测（2026-12-25，2 线程 + 假矿池每 30 秒换任务）：60 个采样点 goroutine 恒为 13，堆 10.6–14.4 MB（均值 12.3 MB），31 个有效算力窗口 26.3–65.0 H/s（前段均值 40.5、后段均值 62.0，没有衰减；前段偏低是因为同时在本机跑 `go test` 抢了 CPU），共提交 117 个份额（约每 15 秒 1 个），测试 1802 秒通过。
 
 ## 阶段 12：协议扩展：solo 与 NiceHash
 
@@ -588,7 +588,7 @@ NiceHash：
 | 8 yespower / yescrypt | 完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty` 与 `yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`，向量全部通过。Sugarchain 活池完成登录与 share 难度校验；Fennec 活池 `fnnc.pool-pay.com:4100` 上 yescryptr16 的 share 收到 `result:true`。期间修正了 Bitcoin Stratum 的 prevhash 字节序与 yescrypt/yespower 的 65536 难度系数。 |
 | 9 KawPow | 完成 | 2026-12-20：`hash/kawpow.go` 纯 Go 移植 KPHash/KPCache 与 libethash 的 cache、DAG item4，四组参考向量（epoch 0 与 epoch 1）通过。参考程序最初越界写坏堆，输出随机，导致调试多花一轮；修好后与 Go 逐位一致。协议按 `rvn.2miners.com:6060` 实测实现：notify 取 `[job_id, header_hash, seed_hash, target, clean, height]`，支持 `mining.set_target` 的 32 字节 target，submit 发送 `[user, job_id, nonce, mix_hash]`，worker 因此改为 8 字节 nonce 并回传 mix hash。假矿池测试与真实池登录（高度 4676600/4676601）均通过，单线程约 70 H/s，文档标注为正确性实现。 |
 | 10 性能优化 | 完成 | 2026-12-20：修掉基准方法的两处缺陷（输入 76→80 字节，否则 `gr` 静默返回 nil、测出 2636 万 H/s；计时前预热，否则 RandomX 约 50 秒的 dataset 初始化被算进 8 秒窗口，`rx/*` 测出 0.02 H/s）。Haraka 的 AES 轮换成 T 表，`verushash` 从 2732 提升到 6011 H/s（单独进程约 7200）。`pwxform` 改成固定长度切片消掉边界检查，`yescryptr16` 从 52.7 ms 降到 42.4 ms/哈希。51 个算法的单线程数值已进 README 性能表。剩余：yescrypt 的 2 倍目标需要 SIMD，标量已到顶。 |
-| 11 稳定性与验收补齐 | 完成 | 2026-12-25：`failover.go` 统一多池切换、退避（1s→60s，稳定 30s 复位）与连续拒份额换池；`-server` 支持逗号列表与重复；假矿池测试覆盖死池跳过、全挂后恢复、拒绝连击。`TestMinerStability` 长跑观察：10 分钟窗口 goroutine 恒 13、堆 11–15 MB、77–87 H/s、份额持续提交。Verus 与 GhostRider 活池「份额被接受」仍缺记录（当前难度需 2^26 / 2^33 次哈希，CPU 数小时量级），已在限制中记录。 |
+| 11 稳定性与验收补齐 | 完成 | 2026-12-25：`failover.go` 统一多池切换、退避（1s→60s，稳定 30s 复位）与连续拒份额换池；`-server` 支持逗号列表与重复；假矿池测试覆盖死池跳过、全挂后恢复、拒绝连击。`TestMinerStability` 完整 30 分钟（1802 秒）通过：60 个采样 goroutine 恒 13、堆 10.6–14.4 MB、31 个算力窗口 26.3–65.0 H/s 且后段均值高于前段、提交 117 个份额。Verus 与 GhostRider 活池「份额被接受」仍缺记录（当前难度需 2^26 / 2^33 次哈希，CPU 数小时量级），已在限制中记录。 |
 | 12 协议扩展 | 完成 | 2026-12-25：`-protocol solo` 直连 Monero 节点，`get_block_template` / `submit_block`，nonce 偏移 39，30 秒模板刷新，已对 `xmr-node.cakewallet.com:18081` 实测拿到高度 3833604 任务并随高度刷新；HTTP basic auth 支持并有假节点测试。Verus GBT 前缀因 `api.verus.services` 只开放 `getblocktemplate`、无 `getblock`，128 种布局组合无法落到 target，保留源码级结论。NiceHash `mining.set_extranonce` 订阅与轮转重建由假矿池测试覆盖；authorize 需真实账号，仅验证端口连通。 |
 | 13 工程与文档收尾 | 完成 | 2026-12-25：CI 增加 `go vet ./...` 与 `go test -race .`（主包）；修掉 worker 旧任务无 sleep 自旋与 `Stop()` 标志数据竞争（`-race` 抓到）；README 性能表按 10 个算法家族拆分并新增任务长度限制表；`-config` JSON 支持与测试。 |
 
