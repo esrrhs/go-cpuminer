@@ -167,33 +167,39 @@ func blockmixSalsa(b []uint32, rounds int) {
 
 func (c *yespowerCtx) pwxform(x []uint32) {
 	w := c.w
+	s0 := c.s0
+	s1 := c.s1
+	smask := c.smask
 	for i := 0; i < c.pwxRounds; i++ {
 		for j := 0; j < yespowerPWXgather; j++ {
-			xl := x[j*4]
-			xh := x[j*4+1]
-			p0 := int(xl&c.smask) >> 2
-			p1 := int(xh&c.smask) >> 2
-			for k := 0; k < yespowerPWXsimple; k++ {
-				s0 := uint64(c.s0[p0+2*k+1])<<32 | uint64(c.s0[p0+2*k])
-				s1 := uint64(c.s1[p1+2*k+1])<<32 | uint64(c.s1[p1+2*k])
-				lo := x[j*4+2*k]
-				hi := x[j*4+2*k+1]
-				v := uint64(hi)*uint64(lo) + s0
-				v ^= s1
-				x[j*4+2*k] = uint32(v)
-				x[j*4+2*k+1] = uint32(v >> 32)
-			}
+			// Four words per gather slot, two PWXsimple multiplications. The
+			// fixed-size slices let the compiler drop the bounds checks that
+			// dominate this loop otherwise.
+			xj := x[j*4 : j*4+4]
+			q0 := s0[int(xj[0]&smask)>>2:]
+			q1 := s1[int(xj[1]&smask)>>2:]
+
+			v := uint64(xj[1])*uint64(xj[0]) + (uint64(q0[1])<<32 | uint64(q0[0]))
+			v ^= uint64(q1[1])<<32 | uint64(q1[0])
+			xj[0] = uint32(v)
+			xj[1] = uint32(v >> 32)
+
+			v = uint64(xj[3])*uint64(xj[2]) + (uint64(q0[3])<<32 | uint64(q0[2]))
+			v ^= uint64(q1[3])<<32 | uint64(q1[2])
+			xj[2] = uint32(v)
+			xj[3] = uint32(v >> 32)
+
 			if c.version != yespower05 && (i == 0 || j < yespowerPWXgather/2) {
 				if j&1 == 1 {
 					for k := 0; k < yespowerPWXsimple; k++ {
-						c.s1[w*2] = x[j*4+2*k]
-						c.s1[w*2+1] = x[j*4+2*k+1]
+						s1[w*2] = xj[2*k]
+						s1[w*2+1] = xj[2*k+1]
 						w++
 					}
 				} else {
 					for k := 0; k < yespowerPWXsimple; k++ {
-						c.s0[(w+k)*2] = x[j*4+2*k]
-						c.s0[(w+k)*2+1] = x[j*4+2*k+1]
+						s0[(w+k)*2] = xj[2*k]
+						s0[(w+k)*2+1] = xj[2*k+1]
 					}
 				}
 			}
@@ -217,8 +223,9 @@ func (c *yespowerCtx) blockmixPwx(b []uint32) {
 	copy(x[:], b[(r1-1)*16:])
 	for i := 0; i < r1; i++ {
 		if r1 > 1 {
-			for k := 0; k < 16; k++ {
-				x[k] ^= b[i*16+k]
+			bi := b[i*16 : i*16+16]
+			for k := range bi {
+				x[k] ^= bi[k]
 			}
 		}
 		c.pwxform(x[:])

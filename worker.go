@@ -33,20 +33,27 @@ func (w *Worker) start() {
 	cy := hash.New()
 
 	for {
-		if w.wj == nil {
+		w.lock.Lock()
+		wj := w.wj
+		w.lock.Unlock()
+
+		// A stale job must not spin: dispatch replaces the pointer with a new
+		// sequence, and after Stop there is no new job at all, so the old code
+		// burned a core until the process exited.
+		if wj == nil || wj.seq != atomic.LoadUint64(&gSequence) {
 			time.Sleep(time.Millisecond * 5)
 			continue
 		}
 
-		for w.wj.seq == gSequence {
-			job := w.wj.currentJob()
-			currentJobNonces := w.wj.nonce0()
-			currentJobNonces1 := w.wj.nonce1()
+		for atomic.LoadUint64(&gSequence) == wj.seq {
+			job := wj.currentJob()
+			currentJobNonces := wj.nonce0()
+			currentJobNonces1 := wj.nonce1()
 
 			algo := job.algorithm.supportAlgoName()
-			sum, mix := cy.SumMix(w.wj.blob()[0:job.size], algo, job.height, job.seed)
+			sum, mix := cy.SumMix(wj.blob()[0:job.size], algo, job.height, job.seed)
 
-			if !w.nextRound() {
+			if !w.nextRound(wj) {
 				break
 			}
 			if len(sum) < 32 {
@@ -62,20 +69,20 @@ func (w *Worker) start() {
 			atomic.AddUint32(&w.stat.hash, 1)
 		}
 
-		if w.wj.seq == gSequence {
+		if atomic.LoadUint64(&gSequence) == wj.seq {
 			w.lock.Lock()
-			if w.wj.seq == gSequence {
+			if w.wj == wj {
 				w.wj = nil
-				loggo.Debug("worker remove job %v", gSequence)
+				loggo.Debug("worker remove job %v", wj.seq)
 			}
 			w.lock.Unlock()
 		}
 	}
 }
 
-func (w *Worker) nextRound() bool {
-	if !w.wj.nextRound(kReserveCount, 1) {
-		w.done(w.wj.currentJob())
+func (w *Worker) nextRound(wj *WorkerJob) bool {
+	if !wj.nextRound(kReserveCount, 1) {
+		w.done(wj.currentJob())
 		return false
 	}
 	return true

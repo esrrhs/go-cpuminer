@@ -143,7 +143,7 @@ func srliBytes(a u128, shift int) u128 {
 func aesEncU(s, k u128) u128 {
 	sb := s.bytes()
 	kb := k.bytes()
-	aesRound(&sb, &kb)
+	aesRound(sb[:], kb[:])
 	return u128FromBytes(sb[:])
 }
 

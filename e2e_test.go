@@ -135,10 +135,9 @@ func measureMiningLoop(t *testing.T, algo string, threads int, d time.Duration) 
 	time.Sleep(d)
 	after := atomic.LoadUint32(&stat.hash)
 
-	// 注意：worker.start() 在测量结束后会带着旧 seq 的 wj 在外层循环里无 sleep
-	// 自旋（gSequence 已变，但它不会清 wj），因此同一个进程内的下一次测量会
-	// 被这些自旋 goroutine 污染。此测试因此约定「一个进程只测一组配置」：
-	// 多组配置请用 shell 循环分别启动，进程退出即可回收自旋 goroutine。
+	// Bump the sequence so the workers stop hashing the measured job. They sleep
+	// on a stale job instead of spinning, so a later measurement in the same
+	// process is not polluted by these goroutines.
 	atomic.AddUint64(&gSequence, 1)
 
 	return float64(after-before) / d.Seconds()

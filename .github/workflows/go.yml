@@ -38,8 +38,17 @@ jobs:
           GIT_BRANCH="${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")}"
           go build -v -ldflags="-s -w -X 'main.BuildTime=${BUILD_TIME}' -X 'main.GitCommit=${GIT_COMMIT}' -X 'main.GitBranch=${GIT_BRANCH}'" ./...
 
+      - name: Vet
+        run: go vet ./...
+
       - name: Test
         run: go test -v -count=1 -timeout 30m ./...
+
+      # The race detector is limited to the main package: the hash package
+      # tests are vector-only and take over a minute each without it, while
+      # every goroutine lives in the main package.
+      - name: Test with race detector
+        run: go test -count=1 -timeout 30m -race .
 
   # macOS is run via a dispatched worker workflow so a ~15 minute
   # hosted-runner acquisition cancel (arm64 capacity) does not mark

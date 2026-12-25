@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/esrrhs/gohome/loggo"
@@ -10,7 +11,7 @@ import (
 )
 
 type Benchmark struct {
-	exit  bool
+	exit  atomic.Bool
 	once  bool
 	algos []*Algorithm
 }
@@ -43,23 +44,31 @@ func NewBenchmark(algo string) (*Benchmark, error) {
 }
 
 func (b *Benchmark) Stop() {
-	b.exit = true
+	b.exit.Store(true)
 }
 
 func (b *Benchmark) Run() {
-	input := make([]byte, 76)
+	// 80 bytes: a Bitcoin style block header. CryptoNote blobs are shorter, but
+	// GhostRider rejects anything below 80, and every other algorithm only reads
+	// the prefix it needs.
+	input := make([]byte, 80)
 	for i := range input {
 		input[i] = byte(i)
 	}
 
-	cy := hash.New()
-
-	for !b.exit {
+	for !b.exit.Load() {
 		for _, al := range b.algos {
 			name := al.supportAlgoName()
+			// A fresh Hasher per algorithm drops the previous one's caches, so
+			// running every algorithm in one process does not accumulate five
+			// RandomX datasets in memory.
+			cy := hash.New()
+			// Warm up once outside the timer: RandomX allocates its dataset on
+			// the first call, which would otherwise dominate the measurement.
+			cy.Sum(input, name, 0, hash.TestKey)
 			start := time.Now()
 			n := 0
-			for !b.exit {
+			for !b.exit.Load() {
 				cy.Sum(input, name, 0, hash.TestKey)
 				n++
 				if time.Since(start) >= 8*time.Second {
@@ -72,11 +81,11 @@ func (b *Benchmark) Run() {
 			}
 			speed := float64(n) / elapse
 			loggo.Info("Benchmark Algo=%v HashSpeed=%.2f/s", name, speed)
-			if b.exit {
+			if b.exit.Load() {
 				break
 			}
 		}
-		if b.once || b.exit {
+		if b.once || b.exit.Load() {
 			break
 		}
 	}
