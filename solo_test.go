@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeDaemon answers the two JSON-RPC methods solo mode uses.
@@ -192,6 +194,49 @@ func TestSoloTemplateRotation(t *testing.T) {
 }
 
 func statOf() *Stat { return &Stat{} }
+
+// TestSoloBasicAuth checks that the daemon address may carry HTTP credentials.
+func TestSoloBasicAuth(t *testing.T) {
+	type auth struct{ user, pass string }
+	got := make(chan auth, 1)
+
+	d := newFakeDaemon()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, _ := r.BasicAuth()
+		select {
+		case got <- auth{user, pass}:
+		default:
+		}
+		var req soloRPCReq
+		json.NewDecoder(r.Body).Decode(&req)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result": map[string]interface{}{
+				"blockhashing_blob":  d.hashing,
+				"blocktemplate_blob": d.block,
+				"difficulty":         d.diff,
+				"height":             d.height,
+				"seed_hash":          d.seed,
+				"status":             "OK",
+			},
+		})
+	}))
+	defer srv.Close()
+
+	url := strings.Replace(srv.URL, "http://", "http://user:secret@", 1)
+	if _, err := NewSolo(url, NewAlgorithm("cn/0"), "wallet", make(chan *Job, 1), &Stat{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case a := <-got:
+		if a.user != "user" || a.pass != "secret" {
+			t.Fatalf("basic auth = %v/%v", a.user, a.pass)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no request reached the fake daemon")
+	}
+}
 
 func TestSoloRejectsMissingTemplate(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -39,11 +39,11 @@ go build
 | `-v`、`-version` | | 打印版本、git commit、分支和编译时间 |
 | `-type` | `miner` | `miner` / `benchmark` / `test` |
 | `-algo` | `rx/0` | 算法名称 |
-| `-server` | `pool.supportxmr.com:3333` | 矿池地址 |
+| `-server` | `pool.supportxmr.com:3333` | 矿池地址；逗号分隔的列表或重复该参数即可启用 failover |
 | `-user` | | 钱包 / 用户名；miner 模式必填 |
 | `-pass` | `x` | 密码 |
 | `-thread` | `1` | 工作线程数 |
-| `-protocol` | `auto` | 矿池协议：`auto`/`cryptonote`/`bitcoin`/`verus` |
+| `-protocol` | `auto` | 矿池协议：`auto`/`cryptonote`/`bitcoin`/`verus`/`solo` |
 | `-tls` | `false` | 使用 TLS 连接；`stratum+ssl://` 也会启用 TLS |
 | `-tls-skip-verify` | `false` | 跳过 TLS 证书校验；HashVault `:443` 这类自签证书矿池需要打开 |
 | `-rx-light` | `false` | RandomX light 模式：不建 dataset，速度明显变慢 |
@@ -53,6 +53,27 @@ go build
 | `-profile` | `0` | pprof HTTP 端口 |
 | `-cpuprofile` | | CPU profile 文件 |
 | `-memprofile` | | 内存 profile 文件 |
+| `-config` | | JSON 配置文件；命令行参数优先于它 |
+
+### 配置文件
+
+`-config` 读取一个 JSON 文件，只应用文件里出现的键：
+
+```
+{"algo": "rx/0", "user": "<你的门罗钱包地址>", "server": ["pool-a:3333", "pool-b:3333"], "thread": 4, "protocol": "auto"}
+```
+
+文件里出现的键才会生效，命令行上给出的参数永远优先于文件。`server` 既可以是一个字符串，也可以是字符串数组。未知的键会被拒绝，不支持 YAML。
+
+### 多矿池与断线重连
+
+`-server` 可以给一个矿池、逗号分隔的列表，或重复写多次。miner 同一时间只保持一条连接，按列表顺序尝试：
+
+```
+./go-cpuminer -server pool-a:3333,pool-b:3333 -user <你的门罗钱包地址> -pass x -algo rx/0
+```
+
+连续失败三次就放弃当前矿池。失败包括连接/登录失败和份额被拒绝；中间只要有一个份额被接受就重新计数，因此“连接还在但全部拒绝”的矿池同样会被换掉。重试间隔按指数退避，从 1s 起、上限 60s；连接稳定保持 30s 后退避回到 1s，避免矿池重启后要等一分钟才连上。日志会区分两种情况：`pool closed the connection` 表示对端主动断开，`network error: ...` 表示拨号或套接字出错。
 
 ### Monero（RandomX）
 
@@ -118,6 +139,20 @@ version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
 
 注意：节点在哈希前会把 nSolution 按 compact-size 前缀序列化，而该矿池所用的池端软件是直接把头部与尾部拼接后哈希。本实现跟随矿池，因为接受或拒绝份额的是矿池；如果要直接对接 Verus 节点自带的 getblocktemplate，则需要带前缀的形式。
 
+### solo 模式（直连门罗节点）
+
+```
+./go-cpuminer -server http://127.0.0.1:18081 -user <你的门罗钱包地址> -pass x -algo rx/0 -protocol solo
+```
+
+solo 模式没有矿池：`-server` 是节点的 JSON-RPC 地址，miner 用 `-user` 的钱包调用 `get_block_template`，coinbase 直接付给该钱包。每 30 秒以及节点返回的区块模板变化时都会刷新任务并重新开始 nonce 搜索；找到的区块用 `submit_block` 提交，而不是提交份额。哈希 blob 是 76 字节（major/minor、5 字节 varint 时间戳、32 字节前块哈希、4 字节 nonce、32 字节 merkle root），nonce 在偏移 39；写回找到的 nonce 时，模板 blob 用的也是同一偏移。
+
+门罗主网难度约 3x10^11，CPU 挖不到块，这个模式请配测试链或自己可控的节点使用。节点需要 HTTP basic auth 时，把凭据写在 `-server` 里即可，例如 `http://user:pass@127.0.0.1:18081`；RPC 端口请只监听本机或放在反向代理后面。
+
+### NiceHash
+
+Bitcoin Stratum 矿池如果在订阅结果里列出 `mining.set_extranonce`（NiceHash 的代理会这样），miner 会在握手阶段发 `mining.extranonce.subscribe`，之后跟随 `mining.set_extranonce` 的轮换重建 coinbase 与 merkle root，不必等新任务。CryptoNote 一侧的 `nicehash` 扩展也已处理：最高字节的 nonce 不动，保留代理分配的三个字节。
+
 ### 性能测试 / 挖矿测试
 
 ```
@@ -132,6 +167,15 @@ version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
 ```
 docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpuminer -server pool.supportxmr.com:3333 -user <你的门罗钱包地址> -pass x -algo rx/0
 ```
+
+### 任务长度限制
+
+任务必须能放进固定缓冲区，放不下就直接丢弃，不会拿去哈希：
+
+- **Blob**：CryptoNote/RandomX/Argon2/AstroBWT 任务为 76 字节（nonce 在偏移 39，共 4 字节）；比特币头部 80 字节（nonce 在 76）；KawPow 为 40 字节（32 字节 header hash 加偏移 32 处的 8 字节 nonce）；Verus 头部 140 字节再加矿池给的尾部数据（32 字节 nonce 中偏移 112 起的 4 字节由矿工填充）。硬上限 `kMaxBlobSize = 4096` 字节，更长的任务直接丢弃。
+- **Seed**：RandomX 系列固定 32 字节（`kMaxSeedSize = 32`）；没有合法 `seed_hash` 的 RandomX 任务会被丢弃。
+- **Nonce**：除 KawPow（8 字节）外都是 4 字节。任务可以覆盖 nonce 偏移（WrkzCoin 的布局用 73），NiceHash 的 CryptoNote 扩展会把序号掩到 3 字节。
+- **Target**：4 字节小端难度 target、8 字节原始 target，或 32 字节 target（KawPow 与 Verus）；比较时只看哈希高 64 位。
 
 ## 性能
 
@@ -164,36 +208,106 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 
 下表是 2026-12-20 在同一个 i7-6700K 上按“每个算法单独起进程、预热一次后取 8 秒窗口的最后三次采样均值”得到的，解法见 `-type benchmark -algo <算法名>`。同一台机器上跨次运行会因频率与后台负载相差 ±30%，所以只用于判断数量级与相对快慢，不要当成精确基准。
 
-| 算法 | H/s | 算法 | H/s |
-| --- | ---: | --- | ---: |
-| `rx/0` | 171.7 | `cn-pico` | 222.9 |
-| `rx/wow` | 178.2 | `cn-pico/tlo` | 214.5 |
-| `rx/arq` | 1131.7 | `cn/ccx` | 13.1 |
-| `rx/sfx` | 193.9 | `cn/gpu` | 0.25 |
-| `rx/keva` | 221.6 | `cn/upx2` | 321.7 |
-| `argon2/chukwa` | 531.3 | `cn/gr-dark` | 67.2 |
-| `argon2/chukwav2` | 206.5 | `cn/gr-dark-lite` | 73.0 |
-| `argon2/wrkz` | 731.6 | `cn/gr-fast` | 16.9 |
-| `astrobwt` | 72.3 | `cn/gr-lite` | 28.0 |
-| `gr` | 36.4 | `cn/gr-turtle` | 157.2 |
-| `kawpow/rvn` | 48.4 | `cn/gr-turtle-lite` | 163.6 |
-| `verushash` | 6011.4 | `yespower` | 24.9 |
-| `cn/0` | 15.8 | `yespower-cryply` | 19.6 |
-| `cn/1` | 15.9 | `yespower-jagar` | 11.9 |
-| `cn/2` | 15.0 | `yespower-wavi` | 10.3 |
-| `cn/r` | 2.9 | `yespower-bsty` | 75.0 |
-| `cn/fast` | 30.9 | `yespower-sugar` | 26.0 |
-| `cn/half` | 27.6 | `yespower-tide` | 91.4 |
-| `cn/xao` | 9.1 | `yespower-r16` | 24.0 |
-| `cn/rto` | 16.6 | `yescrypt` | 65.6 |
-| `cn/rwz` | 21.6 | `yescryptr8` | 76.3 |
-| `cn/zls` | 20.5 | `yescryptr16` | 17.6 |
-| `cn/double` | 7.6 | `yescryptr32` | 9.9 |
-| `cn-lite/0` | 47.5 | | |
-| `cn-lite/1` | 47.8 | | |
-| `cn-heavy/0` | 9.5 | | |
-| `cn-heavy/tube` | 9.4 | | |
-| `cn-heavy/xhv` | 10.2 | | |
+#### RandomX
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `rx/0` | 171.7 | 门罗等 CryptoNote 矿池；默认算法 |
+| `rx/wow` | 178.2 | Wownero；无公开矿池，只能 solo |
+| `rx/arq` | 1131.7 | ArQmA；无可用公开矿池 |
+| `rx/sfx` | 193.9 | Safex Cash；无可用公开矿池 |
+| `rx/keva` | 221.6 | Keva；无可用公开矿池 |
+
+#### CryptoNight（经典）
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `cn/0` | 15.8 | 无可用矿池 |
+| `cn/1` | 15.9 | 无可用矿池 |
+| `cn/2` | 15.0 | 无可用矿池 |
+| `cn/r` | 2.9 | 无可用矿池 |
+| `cn/fast` | 30.9 | 无可用矿池 |
+| `cn/half` | 27.6 | 无可用矿池 |
+| `cn/xao` | 9.1 | 无可用矿池 |
+| `cn/rto` | 16.6 | 无可用矿池 |
+| `cn/rwz` | 21.6 | 无可用矿池 |
+| `cn/zls` | 20.5 | 无可用矿池 |
+| `cn/double` | 7.6 | 无可用矿池 |
+| `cn-lite/0` | 47.5 | 无可用矿池 |
+| `cn-lite/1` | 47.8 | Kryptokrona 的共识算法 |
+| `cn-heavy/0` | 9.5 | 无可用矿池 |
+| `cn-heavy/tube` | 9.4 | 无可用矿池 |
+| `cn-heavy/xhv` | 10.2 | Haven；可用矿池 blo.pool-pay.com:3393 |
+| `cn-pico` | 222.9 | 无可用矿池 |
+| `cn-pico/tlo` | 214.5 | 无可用矿池 |
+
+#### CryptoNight 扩展
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `cn/ccx` | 13.1 | Conceal 旧哈希；无可用矿池 |
+| `cn/gpu` | 0.25 | Conceal 与 Ryo；2026-12-20 实测有可用矿池 |
+| `cn/upx2` | 321.7 | uPlexa 与 WrkzCoin |
+| `cn/gr-dark` | 67.2 | 仅 GhostRider 的一轮，不是矿池算法 |
+| `cn/gr-dark-lite` | 73.0 | 仅 GhostRider 的一轮，不是矿池算法 |
+| `cn/gr-fast` | 16.9 | 仅 GhostRider 的一轮，不是矿池算法 |
+| `cn/gr-lite` | 28.0 | 仅 GhostRider 的一轮，不是矿池算法 |
+| `cn/gr-turtle` | 157.2 | 仅 GhostRider 的一轮，不是矿池算法 |
+| `cn/gr-turtle-lite` | 163.6 | 仅 GhostRider 的一轮，不是矿池算法 |
+
+#### Argon2
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `argon2/chukwa` | 531.3 | Chukwa |
+| `argon2/chukwav2` | 206.5 | Chukwa v2 |
+| `argon2/wrkz` | 731.6 | WrkzCoin |
+
+#### AstroBWT
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `astrobwt` | 72.3 | DERO |
+
+#### GhostRider
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `gr` | 36.4 | Raptoreum；可用矿池 pool.us.woolypooly.com:3110 |
+
+#### VerusHash
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `verushash` | 6011.4 | Verus（VRSC）；可用矿池 pool.verus.io:9999 |
+
+#### yespower
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `yespower` | 24.9 | 已确认有可用矿池 |
+| `yespower-sugar` | 26.0 | Sugarchain |
+| `yespower-tide` | 91.4 | 无可用矿池 |
+| `yespower-r16` | 24.0 | 无可用矿池 |
+| `yespower-cryply` | 19.6 | 无可用矿池 |
+| `yespower-jagar` | 11.9 | 无可用矿池 |
+| `yespower-wavi` | 10.3 | 无可用矿池 |
+| `yespower-bsty` | 75.0 | 无可用矿池 |
+
+#### yescrypt
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `yescrypt` | 65.6 | Bitcoin Stratum，难度按 65536 倍换算 |
+| `yescryptr8` | 76.3 | Bitcoin Stratum，难度按 65536 倍换算 |
+| `yescryptr16` | 17.6 | Fennec；已实测提交成功 |
+| `yescryptr32` | 9.9 | Bitcoin Stratum，难度按 65536 倍换算 |
+
+#### KawPow
+
+| 算法 | H/s | 说明 |
+| --- | ---: | --- |
+| `kawpow/rvn` | 48.4 | Ravencoin；仅用于验证正确性，属于 GPU 算法 |
 
 `verushash` 在把 Haraka 的 AES 轮换成 T 表之后从约 2730 H/s 提升到 6000 H/s 以上；`yescryptr16` 这一类内存困难的算法受标量吞吐限制，`pwxform` 占了七成以上时间，再往上需要 SIMD。
 

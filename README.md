@@ -41,11 +41,11 @@ Cross-compile all platforms and zip artifacts:
 | `-v`, `-version` | | print version, git commit, branch, and build time |
 | `-type` | `miner` | `miner` / `benchmark` / `test` |
 | `-algo` | `rx/0` | algorithm name |
-| `-server` | `pool.supportxmr.com:3333` | pool address |
+| `-server` | `pool.supportxmr.com:3333` | pool address; a comma separated list or a repeated flag enables failover |
 | `-user` | | wallet / username; required in miner mode |
 | `-pass` | `x` | password |
 | `-thread` | `1` | worker threads |
-| `-protocol` | `auto` | pool protocol: `auto`/`cryptonote`/`bitcoin`/`verus` |
+| `-protocol` | `auto` | pool protocol: `auto`/`cryptonote`/`bitcoin`/`verus`/`solo` |
 | `-tls` | `false` | connect with TLS; `stratum+ssl://` also enables TLS |
 | `-tls-skip-verify` | `false` | skip TLS certificate verification; needed for self-signed pools such as HashVault `:443` |
 | `-rx-light` | `false` | RandomX light mode: no dataset, much slower |
@@ -55,6 +55,27 @@ Cross-compile all platforms and zip artifacts:
 | `-profile` | `0` | pprof HTTP port |
 | `-cpuprofile` | | CPU profile file |
 | `-memprofile` | | heap profile file |
+| `-config` | | JSON config file; command line flags take precedence over it |
+
+### Config file
+
+`-config` reads a JSON file and applies only the keys it contains:
+
+```
+{"algo": "rx/0", "user": "<your-monero-wallet>", "server": ["pool-a:3333", "pool-b:3333"], "thread": 4, "protocol": "auto"}
+```
+
+Only the keys present in the file are applied, and a flag given on the command line always wins over the file. `server` accepts a single string or an array of strings. Unknown keys are rejected, and YAML is not supported.
+
+### Failover and reconnects
+
+`-server` takes one pool, a comma separated list, or the flag repeated. The miner keeps one connection at a time and tries the list in order:
+
+```
+./go-cpuminer -server pool-a:3333,pool-b:3333 -user <your-monero-wallet> -pass x -algo rx/0
+```
+
+A pool is abandoned after three consecutive failures, where a failure is a failed dial/login or a rejected share; an accepted share resets the streak, so a pool that rejects everything is dropped even though the socket stays open. Retries back off exponentially from 1s to 60s, and the delay drops back to 1s once a connection has stayed up for 30s, so a pool restart does not leave the miner waiting a minute. The log says which case happened: `pool closed the connection` means the remote end hung up, `network error: ...` means the dial or the socket failed.
 
 ### Monero (RandomX)
 
@@ -120,6 +141,20 @@ All hashes and the numeric fields already arrive in header byte order, and the 3
 
 Caveat: the daemon serialises `nSolution` with a compact-size length prefix before hashing, while the pool software the live pool is based on hashes header and payload back to back. This miner follows the pool, since the pool is what accepts or rejects shares; mining directly against a Verus daemon would need the prefixed form.
 
+### Solo mining (Monero daemon)
+
+```
+./go-cpuminer -server http://127.0.0.1:18081 -user <your-monero-wallet> -pass x -algo rx/0 -protocol solo
+```
+
+In solo mode there is no pool: `-server` is the daemon's JSON-RPC endpoint, and the miner calls `get_block_template` with the wallet from `-user`, so the coinbase pays that wallet directly. Every 30 seconds, and whenever the daemon returns a different block template, the miner refreshes the job and restarts the nonce search; a solved block is sent back with `submit_block` instead of a share. The nonce lives at offset 39 of the 76-byte hashing blob (major/minor, 5-byte timestamp varint, 32-byte prev hash, 4-byte nonce, 32-byte merkle root), the same offset the template blob uses when the found nonce is written back.
+
+Monero mainnet difficulty is around 3x10^11, so a CPU miner will not find a block; use this against a test chain or a daemon you control. A daemon behind HTTP basic auth works by putting the credentials in `-server`, for example `http://user:pass@127.0.0.1:18081`; keep the RPC port on localhost or behind a proxy.
+
+### NiceHash
+
+Bitcoin Stratum pools that advertise `mining.set_extranonce` (NiceHash proxies do) get a `mining.extranonce.subscribe` request during the handshake. The miner then follows `mining.set_extranonce` rotations and rebuilds the coinbase and merkle root without waiting for a new job. On the CryptoNote side the `nicehash` extension is honoured by leaving the top nonce byte untouched, so the three bytes the proxy assigned stay intact.
+
 ### Benchmark / test
 
 ```
@@ -134,6 +169,15 @@ Caveat: the daemon serialises `nSolution` with a compact-size length prefix befo
 ```
 docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpuminer -server pool.supportxmr.com:3333 -user <your-monero-wallet> -pass x -algo rx/0
 ```
+
+### Job size limits
+
+A job has to fit the fixed buffers, otherwise it is dropped instead of being hashed:
+
+- **Blob**: 76 bytes for CryptoNote/RandomX/Argon2/AstroBWT jobs (4 nonce bytes at offset 39), 80-byte Bitcoin header (nonce at 76), 40 bytes for KawPow (32-byte header hash plus 8-byte nonce at offset 32), 140-byte Verus header plus the pool's trailing payload (4 nonce bytes at offset 112 of a 32-byte nonce). Hard cap `kMaxBlobSize = 4096` bytes; longer jobs are dropped.
+- **Seed**: exactly 32 bytes for the RandomX family (`kMaxSeedSize = 32`); a RandomX job without a valid `seed_hash` is dropped.
+- **Nonce**: 4 bytes everywhere except KawPow (8 bytes). A job can override the nonce offset (the WrkzCoin layout uses 73), and the NiceHash CryptoNote extension masks the sequence to 3 bytes.
+- **Target**: 4-byte little-endian difficulty target, 8-byte raw target, or 32-byte target (KawPow and Verus); only the top 64 bits of the hash are compared.
 
 ## Performance
 
@@ -166,36 +210,106 @@ go-cpuminer is generally slower than xmrig because it is pure Go rather than han
 
 Measured on 2026-12-20 on the same i7-6700K, one process per algorithm, one warm-up hash outside the timer, then the mean of the last three 8-second samples. Reproduce a row with `-type benchmark -algo <name>`. Run-to-run spread on this machine is about ±30% (frequency scaling and background load), so treat these as orders of magnitude, not precise numbers.
 
-| Algorithm | H/s | Algorithm | H/s |
-| --- | ---: | --- | ---: |
-| `rx/0` | 171.7 | `cn-pico` | 222.9 |
-| `rx/wow` | 178.2 | `cn-pico/tlo` | 214.5 |
-| `rx/arq` | 1131.7 | `cn/ccx` | 13.1 |
-| `rx/sfx` | 193.9 | `cn/gpu` | 0.25 |
-| `rx/keva` | 221.6 | `cn/upx2` | 321.7 |
-| `argon2/chukwa` | 531.3 | `cn/gr-dark` | 67.2 |
-| `argon2/chukwav2` | 206.5 | `cn/gr-dark-lite` | 73.0 |
-| `argon2/wrkz` | 731.6 | `cn/gr-fast` | 16.9 |
-| `astrobwt` | 72.3 | `cn/gr-lite` | 28.0 |
-| `gr` | 36.4 | `cn/gr-turtle` | 157.2 |
-| `kawpow/rvn` | 48.4 | `cn/gr-turtle-lite` | 163.6 |
-| `verushash` | 6011.4 | `yespower` | 24.9 |
-| `cn/0` | 15.8 | `yespower-cryply` | 19.6 |
-| `cn/1` | 15.9 | `yespower-jagar` | 11.9 |
-| `cn/2` | 15.0 | `yespower-wavi` | 10.3 |
-| `cn/r` | 2.9 | `yespower-bsty` | 75.0 |
-| `cn/fast` | 30.9 | `yespower-sugar` | 26.0 |
-| `cn/half` | 27.6 | `yespower-tide` | 91.4 |
-| `cn/xao` | 9.1 | `yespower-r16` | 24.0 |
-| `cn/rto` | 16.6 | `yescrypt` | 65.6 |
-| `cn/rwz` | 21.6 | `yescryptr8` | 76.3 |
-| `cn/zls` | 20.5 | `yescryptr16` | 17.6 |
-| `cn/double` | 7.6 | `yescryptr32` | 9.9 |
-| `cn-lite/0` | 47.5 | | |
-| `cn-lite/1` | 47.8 | | |
-| `cn-heavy/0` | 9.5 | | |
-| `cn-heavy/tube` | 9.4 | | |
-| `cn-heavy/xhv` | 10.2 | | |
+#### RandomX
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `rx/0` | 171.7 | Monero and other CryptoNote pools; the default |
+| `rx/wow` | 178.2 | Wownero; no public pool, solo |
+| `rx/arq` | 1131.7 | ArQmA; no active public pool |
+| `rx/sfx` | 193.9 | Safex Cash; no active public pool |
+| `rx/keva` | 221.6 | Keva; no active public pool |
+
+#### CryptoNight (classic)
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `cn/0` | 15.8 | no live pool |
+| `cn/1` | 15.9 | no live pool |
+| `cn/2` | 15.0 | no live pool |
+| `cn/r` | 2.9 | no live pool |
+| `cn/fast` | 30.9 | no live pool |
+| `cn/half` | 27.6 | no live pool |
+| `cn/xao` | 9.1 | no live pool |
+| `cn/rto` | 16.6 | no live pool |
+| `cn/rwz` | 21.6 | no live pool |
+| `cn/zls` | 20.5 | no live pool |
+| `cn/double` | 7.6 | no live pool |
+| `cn-lite/0` | 47.5 | no live pool |
+| `cn-lite/1` | 47.8 | Kryptokrona consensus algorithm |
+| `cn-heavy/0` | 9.5 | no live pool |
+| `cn-heavy/tube` | 9.4 | no live pool |
+| `cn-heavy/xhv` | 10.2 | Haven; live pool at blo.pool-pay.com:3393 |
+| `cn-pico` | 222.9 | no live pool |
+| `cn-pico/tlo` | 214.5 | no live pool |
+
+#### CryptoNight extensions
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `cn/ccx` | 13.1 | old Conceal hash; no live pool |
+| `cn/gpu` | 0.25 | Conceal and Ryo; live pool verified 2026-12-20 |
+| `cn/upx2` | 321.7 | uPlexa and WrkzCoin |
+| `cn/gr-dark` | 67.2 | GhostRider round only, not a pool algorithm |
+| `cn/gr-dark-lite` | 73.0 | GhostRider round only, not a pool algorithm |
+| `cn/gr-fast` | 16.9 | GhostRider round only, not a pool algorithm |
+| `cn/gr-lite` | 28.0 | GhostRider round only, not a pool algorithm |
+| `cn/gr-turtle` | 157.2 | GhostRider round only, not a pool algorithm |
+| `cn/gr-turtle-lite` | 163.6 | GhostRider round only, not a pool algorithm |
+
+#### Argon2
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `argon2/chukwa` | 531.3 | Chukwa |
+| `argon2/chukwav2` | 206.5 | Chukwa v2 |
+| `argon2/wrkz` | 731.6 | WrkzCoin |
+
+#### AstroBWT
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `astrobwt` | 72.3 | DERO |
+
+#### GhostRider
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `gr` | 36.4 | Raptoreum; live pool pool.us.woolypooly.com:3110 |
+
+#### VerusHash
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `verushash` | 6011.4 | Verus (VRSC); live pool pool.verus.io:9999 |
+
+#### yespower
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `yespower` | 24.9 | live pool verified |
+| `yespower-sugar` | 26.0 | Sugarchain |
+| `yespower-tide` | 91.4 | no live pool |
+| `yespower-r16` | 24.0 | no live pool |
+| `yespower-cryply` | 19.6 | no live pool |
+| `yespower-jagar` | 11.9 | no live pool |
+| `yespower-wavi` | 10.3 | no live pool |
+| `yespower-bsty` | 75.0 | no live pool |
+
+#### yescrypt
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `yescrypt` | 65.6 | Bitcoin Stratum, 65536x difficulty scaling |
+| `yescryptr8` | 76.3 | Bitcoin Stratum, 65536x difficulty scaling |
+| `yescryptr16` | 17.6 | Fennec; live share accepted |
+| `yescryptr32` | 9.9 | Bitcoin Stratum, 65536x difficulty scaling |
+
+#### KawPow
+
+| Algorithm | H/s | Notes |
+| --- | ---: | --- |
+| `kawpow/rvn` | 48.4 | Ravencoin; correctness only, GPU algorithm |
 
 `verushash` went from about 2730 H/s to over 6000 H/s once Haraka's AES round used T-tables. The memory-hard yescrypt/yespower variants are limited by scalar throughput: `pwxform` accounts for more than 70% of their time, so closing that gap needs SIMD.
 

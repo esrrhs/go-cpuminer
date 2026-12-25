@@ -134,7 +134,10 @@ func (p *stabilityPool) sendJob(conn net.Conn, id int) {
 // TestMinerStability runs the full miner (pool, dispatch, workers, submit) for
 // CPUMINER_STABILITY_SECONDS, default 1800, and reports goroutine and heap
 // growth plus the hash rate of every sample. It is skipped by default because
-// the run is long; phase 11 of PLAN.md requires it once.
+// the run is long; phase 11 of PLAN.md requires it once. The default 10 minute
+// test timeout is shorter than the run, so start it with:
+//
+//	CPUMINER_STABILITY=1 go test . -run TestMinerStability -timeout 45m
 func TestMinerStability(t *testing.T) {
 	if os.Getenv("CPUMINER_STABILITY") != "1" {
 		t.Skip("set CPUMINER_STABILITY=1 to run the long miner stability check")
