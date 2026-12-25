@@ -89,6 +89,10 @@ type BStratum struct {
 	conn   net.Conn
 	reader *bufio.Reader
 
+	// hooks are set by Failover so a dropped connection and every share
+	// verdict reach the reconnect supervisor.
+	hooks *poolHooks
+
 	writeLock sync.Mutex
 	stateLock sync.Mutex
 	pending   map[int]chan btcResponse
@@ -99,14 +103,18 @@ type BStratum struct {
 
 	extranonce1 string
 	en2Size     int
-	diff        float64
+	// extranonceSub records that the pool listed mining.set_extranonce in the
+	// subscribe result, i.e. that it rotates the extranonce like a NiceHash
+	// proxy does. The client then asks for those updates explicitly.
+	extranonceSub bool
+	diff          float64
 	targetHex   string
 	job         *btcJob
 	kpJob       *kawpowJob
 	verusJobCur *verusJob
 }
 
-func NewBStratum(pool string, alg *Algorithm, user string, pass string, jobs chan *Job, stat *Stat, tlsOn bool, tlsSkipVerify bool) (*BStratum, error) {
+func NewBStratum(pool string, alg *Algorithm, user string, pass string, jobs chan *Job, stat *Stat, tlsOn bool, tlsSkipVerify bool, hooks *poolHooks) (*BStratum, error) {
 	b := &BStratum{
 		pool:          pool,
 		alg:           alg,
@@ -117,6 +125,7 @@ func NewBStratum(pool string, alg *Algorithm, user string, pass string, jobs cha
 		stat:          stat,
 		tlsOn:         tlsOn,
 		tlsSkipVerify: tlsSkipVerify,
+		hooks:         hooks,
 		pending:       make(map[int]chan btcResponse),
 		submits:       make(map[int]bool),
 		sequence:      1,
@@ -174,6 +183,20 @@ func (b *BStratum) Reconnect() error {
 	return nil
 }
 
+// Close drops the live connection; the read loop then reports the loss to
+// Failover, which decides whether to redial or to use the next server.
+func (b *BStratum) Close() {
+	if b.conn != nil {
+		b.conn.Close()
+	}
+}
+
+func (b *BStratum) reportShare(ok bool) {
+	if b.hooks != nil && b.hooks.onShareResult != nil {
+		b.hooks.onShareResult(ok)
+	}
+}
+
 func (b *BStratum) handshake() error {
 	id := b.nextID()
 	if err := b.write("mining.subscribe", id, []interface{}{b.agent}); err != nil {
@@ -221,6 +244,23 @@ func (b *BStratum) handshake() error {
 		b.en2Size = 0
 	}
 
+	// NiceHash proxies rotate extranonce1 and announce it with
+	// mining.set_extranonce. Pools that do that list the method in the
+	// subscription result; ask for the updates before authorizing so a rotation
+	// can never be missed.
+	if b.hasExtranonceSubscription(sub) {
+		id = b.nextID()
+		if err := b.write("mining.extranonce.subscribe", id, []interface{}{}); err != nil {
+			return err
+		}
+		if _, err := b.readSync(id); err != nil {
+			loggo.Warn("BStratum mining.extranonce.subscribe rejected %v", err)
+			b.extranonceSub = false
+		} else {
+			b.extranonceSub = true
+		}
+	}
+
 	id = b.nextID()
 	if err := b.write("mining.authorize", id, []interface{}{b.user, b.pass}); err != nil {
 		return err
@@ -243,12 +283,12 @@ func (b *BStratum) listen() {
 	for {
 		line, err := b.reader.ReadString('\n')
 		if err != nil {
-			loggo.Error("BStratum Connection lost %v", err)
-			time.Sleep(time.Second)
-			if err := b.Reconnect(); err != nil {
-				time.Sleep(5 * time.Second)
+			loggo.Error("BStratum connection lost %v", describeConnErr(err))
+			b.Close()
+			if b.hooks != nil && b.hooks.onLost != nil {
+				b.hooks.onLost(err)
 			}
-			continue
+			return
 		}
 
 		loggo.Debug("BStratum recv %v", strings.TrimSpace(line))
@@ -276,6 +316,7 @@ func (b *BStratum) listen() {
 			if b.takeSubmit(rsp.Id) {
 				atomic.AddUint32(&b.stat.submitJobFail, 1)
 				loggo.Error("BStratum share rejected %s", rsp.Error)
+				b.reportShare(false)
 				continue
 			}
 			b.deliver(rsp.Id, btcResponse{err: fmt.Errorf("rpc error %s", rsp.Error)})
@@ -283,6 +324,7 @@ func (b *BStratum) listen() {
 			if b.takeSubmit(rsp.Id) {
 				atomic.AddUint32(&b.stat.submitJobOK, 1)
 				loggo.Debug("BStratum share accepted %v", rsp.Id)
+				b.reportShare(true)
 				continue
 			}
 			b.deliver(rsp.Id, btcResponse{result: rsp.Result})
@@ -330,20 +372,9 @@ func (b *BStratum) handle(method string, params json.RawMessage) error {
 		}
 		b.stateLock.Lock()
 		b.diff = p[0]
-		cur := b.job
 		b.stateLock.Unlock()
 		loggo.Info("BStratum set difficulty %v", p[0])
-		// Rebuild the current job so the new difficulty takes effect even if
-		// set_difficulty arrives after mining.notify.
-		if cur != nil {
-			if job, err := b.buildJob(cur); err == nil {
-				select {
-				case b.jobs <- job:
-				default:
-					loggo.Warn("BStratum job channel full, drop %v", job.id)
-				}
-			}
-		}
+		b.rebuildCurrent()
 	case "mining.notify":
 		return b.handleNotify(params)
 	case "mining.set_target":
@@ -355,29 +386,81 @@ func (b *BStratum) handle(method string, params json.RawMessage) error {
 		}
 		b.stateLock.Lock()
 		b.targetHex = p[0]
-		cur := b.job
-		curKP := b.kpJob
-		curV := b.verusJobCur
 		b.stateLock.Unlock()
 		loggo.Info("BStratum set target %v", p[0])
-		var job *Job
-		var err error
-		if curKP != nil {
-			job, err = b.buildKawPowJob(curKP)
-		} else if curV != nil {
-			job, err = b.buildVerusJob(curV)
-		} else if cur != nil {
-			job, err = b.buildJob(cur)
+		b.rebuildCurrent()
+	case "mining.set_extranonce":
+		// NiceHash proxies rotate extranonce1 without sending a new job; the
+		// coinbase and therefore every merkle root has to be rebuilt.
+		var p []json.RawMessage
+		if err := json.Unmarshal(params, &p); err != nil || len(p) < 2 {
+			return fmt.Errorf("bad extranonce %s", params)
 		}
-		if err == nil && job != nil {
-			select {
-			case b.jobs <- job:
-			default:
-				loggo.Warn("BStratum job channel full, drop %v", job.id)
-			}
+		var en1 string
+		if err := json.Unmarshal(p[0], &en1); err != nil || en1 == "" {
+			return fmt.Errorf("bad extranonce %s", params)
 		}
+		var size int
+		if err := json.Unmarshal(p[1], &size); err != nil || size < 0 {
+			return fmt.Errorf("bad extranonce size %s", params)
+		}
+		b.stateLock.Lock()
+		b.extranonce1 = en1
+		b.en2Size = size
+		b.stateLock.Unlock()
+		loggo.Info("BStratum set extranonce1 %v size %v", en1, size)
+		b.rebuildCurrent()
 	}
 	return nil
+}
+
+// hasExtranonceSubscription reports whether the subscribe result lists
+// mining.set_extranonce, which is how a NiceHash-style proxy announces that it
+// rotates the extranonce.
+func (b *BStratum) hasExtranonceSubscription(sub []json.RawMessage) bool {
+	if len(sub) == 0 {
+		return false
+	}
+	var methods [][]string
+	if err := json.Unmarshal(sub[0], &methods); err != nil {
+		return false
+	}
+	for _, m := range methods {
+		if len(m) > 0 && m[0] == "mining.set_extranonce" {
+			return true
+		}
+	}
+	return false
+}
+
+// rebuildCurrent pushes a fresh copy of the last job so a difficulty, target or
+// extranonce change takes effect even when it arrives after mining.notify.
+func (b *BStratum) rebuildCurrent() {
+	b.stateLock.Lock()
+	cur, curKP, curV := b.job, b.kpJob, b.verusJobCur
+	b.stateLock.Unlock()
+
+	var job *Job
+	var err error
+	switch {
+	case curKP != nil:
+		job, err = b.buildKawPowJob(curKP)
+	case curV != nil:
+		job, err = b.buildVerusJob(curV)
+	case cur != nil:
+		job, err = b.buildJob(cur)
+	default:
+		return
+	}
+	if err != nil {
+		loggo.Error("BStratum rebuild job fail %v", err)
+		return
+	}
+	select {
+	case b.jobs <- job:
+	default:
+		loggo.Warn("BStratum job channel full, drop %v", job.id)
+	}
 }
 
 // handleKawPowNotify parses the KawPow mining.notify layout. The pool already

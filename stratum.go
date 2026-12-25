@@ -31,17 +31,22 @@ type Stratum struct {
 	ext_keepalive bool
 
 	conn          net.Conn
+	connLock      sync.Mutex
 	reader        *bufio.Reader
 	jobs          chan *Job
 	lock          sync.Mutex
 	tlsOn         bool
 	tlsSkipVerify bool
 
+	// hooks are set by Failover so a dropped connection and every share
+	// verdict reach the reconnect supervisor.
+	hooks *poolHooks
+
 	submits sync.Map
 	stat    *Stat
 }
 
-func NewStratum(pool string, alg *Algorithm, user string, pass string, jobs chan *Job, stat *Stat, tlsOn bool, tlsSkipVerify bool) (*Stratum, error) {
+func NewStratum(pool string, alg *Algorithm, user string, pass string, jobs chan *Job, stat *Stat, tlsOn bool, tlsSkipVerify bool, hooks *poolHooks) (*Stratum, error) {
 	var s Stratum
 	s.user = user
 	s.pass = pass
@@ -52,6 +57,7 @@ func NewStratum(pool string, alg *Algorithm, user string, pass string, jobs chan
 	s.sequence = 1
 	s.tlsOn = tlsOn
 	s.tlsSkipVerify = tlsSkipVerify
+	s.hooks = hooks
 
 	err := s.Reconnect()
 	if err != nil {
@@ -70,8 +76,8 @@ func (s *Stratum) Reconnect() error {
 
 	loggo.Info("Stratum New start Using user %v pass %v pool %v", s.user, s.pass, s.pool)
 
-	if s.conn != nil {
-		s.conn.Close()
+	if old := s.getConn(); old != nil {
+		old.Close()
 	}
 
 	addr, err := parsePoolAddr(s.pool, s.tlsOn)
@@ -97,20 +103,43 @@ func (s *Stratum) Reconnect() error {
 		loggo.Error("Stratum Dial fail %v %v", addr.hostPort, err)
 		return err
 	}
-	s.conn = conn
+	s.setConn(conn)
 
 	loggo.Info("Stratum pool connect ok %v->%v", conn.LocalAddr(), conn.RemoteAddr())
 
-	s.reader = bufio.NewReader(s.conn)
+	s.reader = bufio.NewReader(conn)
 
 	err = s.login()
 	if err != nil {
 		loggo.Error("Stratum login fail %v", err)
+		conn.Close()
 		return err
 	}
 	return nil
 }
 
+func (s *Stratum) getConn() net.Conn {
+	s.connLock.Lock()
+	defer s.connLock.Unlock()
+	return s.conn
+}
+
+func (s *Stratum) setConn(conn net.Conn) {
+	s.connLock.Lock()
+	s.conn = conn
+	s.connLock.Unlock()
+}
+
+// Close drops the live connection. The read loop then reports the loss to
+// Failover, which decides whether to redial or to use the next server.
+func (s *Stratum) Close() {
+	if conn := s.getConn(); conn != nil {
+		conn.Close()
+	}
+}
+
+// listen reads until the connection fails. Reconnecting is Failover's job so
+// that the backoff and the multi-pool failover share one code path.
 func (s *Stratum) listen() {
 	defer common.CrashLog()
 
@@ -119,10 +148,12 @@ func (s *Stratum) listen() {
 	for {
 		result, err := s.reader.ReadString('\n')
 		if err != nil {
-			loggo.Error("Stratum Connection lost %v", err)
-			time.Sleep(time.Second)
-			s.Reconnect()
-			continue
+			loggo.Error("Stratum connection lost %v", describeConnErr(err))
+			s.Close()
+			if s.hooks != nil && s.hooks.onLost != nil {
+				s.hooks.onLost(err)
+			}
+			return
 		}
 
 		loggo.Debug("Stratum recv %v", strings.TrimSuffix(result, "\n"))
@@ -213,6 +244,9 @@ func (s *Stratum) handleSubmitResponse(id int, error string) bool {
 		} else {
 			atomic.AddUint32(&s.stat.submitJobOK, 1)
 			loggo.Warn("Stratum Submit Job OK %v %v", result.job.id, elapse)
+		}
+		if s.hooks != nil && s.hooks.onShareResult != nil {
+			s.hooks.onShareResult(error == "")
 		}
 	}
 

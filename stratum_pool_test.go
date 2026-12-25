@@ -158,7 +158,7 @@ func waitJob(t *testing.T, jobs <-chan *Job) *Job {
 func TestFakePoolLoginAndSubmit(t *testing.T) {
 	pool := startFakePool(t, "cn-heavy/xhv", "", false)
 	jobs := make(chan *Job, 2)
-	s, err := NewStratum(pool.addr(), NewAlgorithm("cn-heavy/xhv"), "wallet", "x", jobs, &Stat{}, false, false)
+	s, err := NewStratum(pool.addr(), NewAlgorithm("cn-heavy/xhv"), "wallet", "x", jobs, &Stat{}, false, false, nil)
 	if err != nil || s == nil {
 		t.Fatalf("stratum: %v %v", s, err)
 	}
@@ -215,7 +215,7 @@ func TestParseJobRequiresRandomXSeed(t *testing.T) {
 func TestFakePoolRejectsUnsupportedAlgo(t *testing.T) {
 	pool := startFakePool(t, "rx/arq", "", false)
 	jobs := make(chan *Job, 2)
-	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false)
+	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false, nil)
 	if err != nil || s == nil {
 		t.Fatalf("stratum: %v %v", s, err)
 	}
@@ -230,7 +230,7 @@ func TestFakePoolRandomXJobKeepsSeed(t *testing.T) {
 	seed := "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	pool := startFakePool(t, "rx/0", seed, false)
 	jobs := make(chan *Job, 2)
-	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false)
+	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false, nil)
 	if err != nil || s == nil {
 		t.Fatalf("stratum: %v %v", s, err)
 	}
@@ -246,7 +246,7 @@ func TestFakePoolRandomXJobKeepsSeed(t *testing.T) {
 func TestFakePoolTLSURL(t *testing.T) {
 	pool := startFakePool(t, "cn/0", "", true)
 	jobs := make(chan *Job, 2)
-	s, err := NewStratum("stratum+ssl://"+pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, true)
+	s, err := NewStratum("stratum+ssl://"+pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, true, nil)
 	if err != nil || s == nil {
 		t.Fatalf("tls url stratum: %v %v", s, err)
 	}
@@ -259,7 +259,7 @@ func TestFakePoolTLSURL(t *testing.T) {
 func TestFakePoolTLS(t *testing.T) {
 	pool := startFakePool(t, "cn/0", "", true)
 	jobs := make(chan *Job, 2)
-	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, true, true)
+	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, true, true, nil)
 	if err != nil || s == nil {
 		t.Fatalf("tls stratum: %v %v", s, err)
 	}
@@ -272,7 +272,7 @@ func TestFakePoolTLS(t *testing.T) {
 func TestPlainDialToTLSPoolFails(t *testing.T) {
 	pool := startFakePool(t, "cn/0", "", true)
 	jobs := make(chan *Job, 1)
-	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false)
+	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false, nil)
 	if err == nil && s != nil {
 		select {
 		case <-jobs:
@@ -284,7 +284,7 @@ func TestPlainDialToTLSPoolFails(t *testing.T) {
 
 func TestTLSWithoutSkipVerifyRejectsSelfSigned(t *testing.T) {
 	pool := startFakePool(t, "cn/0", "", true)
-	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", make(chan *Job, 1), &Stat{}, true, false)
+	s, err := NewStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", make(chan *Job, 1), &Stat{}, true, false, nil)
 	if err == nil || s != nil {
 		t.Fatalf("expected TLS verification failure, stratum=%v err=%v", s, err)
 	}

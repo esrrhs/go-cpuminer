@@ -94,7 +94,7 @@ func TestBitcoinStratumNotifyAndSubmit(t *testing.T) {
 	jobs := make(chan *Job, 2)
 	stat := &Stat{}
 
-	b, err := NewBStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, stat, false, false)
+	b, err := NewBStratum(pool.addr(), NewAlgorithm("cn/0"), "wallet", "x", jobs, stat, false, false, nil)
 	if err != nil {
 		t.Fatalf("new bstratum: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestBitcoinStratumKawPow(t *testing.T) {
 
 	jobs := make(chan *Job, 4)
 	stat := &Stat{}
-	b, err := NewBStratum(l.Addr().String(), NewAlgorithm("kawpow/rvn"), "wallet", "x", jobs, stat, false, false)
+	b, err := NewBStratum(l.Addr().String(), NewAlgorithm("kawpow/rvn"), "wallet", "x", jobs, stat, false, false, nil)
 	if err != nil {
 		t.Fatalf("new bstratum: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestVerusStratumNotifyAndSubmit(t *testing.T) {
 
 	jobs := make(chan *Job, 4)
 	stat := &Stat{}
-	b, err := NewBStratum(l.Addr().String(), NewAlgorithm("verushash"), "wallet", "x", jobs, stat, false, false)
+	b, err := NewBStratum(l.Addr().String(), NewAlgorithm("verushash"), "wallet", "x", jobs, stat, false, false, nil)
 	if err != nil {
 		t.Fatalf("new bstratum: %v", err)
 	}
@@ -467,4 +467,120 @@ func mustHex(t *testing.T, s string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// TestBitcoinStratumNiceHashExtranonce covers the NiceHash proxy behaviour: the
+// pool lists mining.set_extranonce, expects mining.extranonce.subscribe, and
+// later rotates extranonce1 without sending a new job.
+func TestBitcoinStratumNiceHashExtranonce(t *testing.T) {
+	const (
+		coinb1   = "01000000"
+		coinb2   = "ffffffff"
+		branch   = "1111111111111111111111111111111111111111111111111111111111111111"
+		prevhash = "f5e31cedfdf0bc98886e0d3bc9bd1727ae8645ee66732e8123e936b49a903b87"
+	)
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+
+	subscribed := make(chan struct{}, 1)
+	rotate := make(chan struct{})
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		enc := json.NewEncoder(conn)
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			var req struct {
+				Id     int               `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+				continue
+			}
+			switch req.Method {
+			case "mining.subscribe":
+				enc.Encode(map[string]interface{}{
+					"id":    req.Id,
+					"error": nil,
+					"result": []interface{}{
+						[]interface{}{
+							[]string{"mining.set_difficulty", "s1"},
+							[]string{"mining.set_extranonce", "s2"},
+						},
+						"0f0f0f0f",
+						4,
+					},
+				})
+			case "mining.extranonce.subscribe":
+				enc.Encode(map[string]interface{}{"id": req.Id, "result": true, "error": nil})
+				subscribed <- struct{}{}
+			case "mining.authorize":
+				enc.Encode(map[string]interface{}{"id": req.Id, "result": true, "error": nil})
+				enc.Encode(map[string]interface{}{
+					"id": nil, "method": "mining.set_difficulty", "params": []interface{}{2},
+				})
+				enc.Encode(map[string]interface{}{
+					"id":     nil,
+					"method": "mining.notify",
+					"params": []interface{}{
+						"job-1", prevhash, coinb1, coinb2, []string{branch},
+						"20000000", "1d00ffff", "5f5e1000", true,
+					},
+				})
+				<-rotate
+				enc.Encode(map[string]interface{}{
+					"id":     nil,
+					"method": "mining.set_extranonce",
+					"params": []interface{}{"aabbccdd", 4},
+				})
+			}
+		}
+	}()
+
+	jobs := make(chan *Job, 8)
+	b, err := NewBStratum(l.Addr().String(), NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-subscribed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client did not send mining.extranonce.subscribe")
+	}
+
+	first := waitJob(t, jobs)
+	wantRoot := func(en1 string) []byte {
+		coinbase := mustHex(t, coinb1+en1+"00000000"+coinb2)
+		return sha256d(append(sha256d(coinbase), mustHex(t, branch)...))
+	}
+	if hex.EncodeToString(first.blob[36:68]) != hex.EncodeToString(wantRoot("0f0f0f0f")) {
+		t.Fatalf("first merkle root = %x", first.blob[36:68])
+	}
+
+	close(rotate)
+
+	second := waitJob(t, jobs)
+	if hex.EncodeToString(second.blob[36:68]) != hex.EncodeToString(wantRoot("aabbccdd")) {
+		t.Fatalf("rotated merkle root = %x, want %x", second.blob[36:68], wantRoot("aabbccdd"))
+	}
+	if second.id != first.id {
+		t.Fatalf("job id changed on rotation: %v -> %v", first.id, second.id)
+	}
+
+	b.stateLock.Lock()
+	en1, en2 := b.extranonce1, b.en2Size
+	b.stateLock.Unlock()
+	if en1 != "aabbccdd" || en2 != 4 {
+		t.Fatalf("extranonce = %v/%v, want aabbccdd/4", en1, en2)
+	}
 }

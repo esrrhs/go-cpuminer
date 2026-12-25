@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"runtime/pprof"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/esrrhs/gohome/common"
@@ -22,58 +23,101 @@ type Runner interface {
 	Run()
 }
 
+// serverFlags collects -server values. The flag accepts a comma separated list
+// and may also be repeated; both forms append to the same pool list, which the
+// miner uses in order for failover. The default is applied in main so that the
+// first explicit -server replaces it instead of adding to it.
+type serverFlags struct {
+	servers []string
+}
+
+func (s *serverFlags) String() string {
+	return strings.Join(s.servers, ",")
+}
+
+func (s *serverFlags) Set(v string) error {
+	s.servers = append(s.servers, splitServers(v)...)
+	return nil
+}
+
+// flagValues holds every command line flag. main registers them through
+// registerFlags so tests can build an identical flag set.
+type flagValues struct {
+	ty, algo, username, password, protocol *string
+	servers                                *serverFlags
+	thread                                 *int
+	tlsOn, tlsSkipVerify, rxLight          *bool
+	config                                 *string
+	nolog, noprint                         *int
+	loglevel                               *string
+	profile                                *int
+	cpuprofile, memprofile                 *string
+	showVersion, showVersionLong           *bool
+}
+
+func registerFlags(fs *flag.FlagSet) *flagValues {
+	v := &flagValues{servers: &serverFlags{}}
+	v.ty = fs.String("type", "miner", "miner/benchmark/test")
+	v.algo = fs.String("algo", "rx/0", "algo name")
+	v.username = fs.String("user", "", "username")
+	v.password = fs.String("pass", "x", "password")
+	fs.Var(v.servers, "server", "pool server addr, comma separated or repeated for failover")
+	v.protocol = fs.String("protocol", "auto", "pool protocol: auto/cryptonote/bitcoin/verus/solo")
+	v.thread = fs.Int("thread", 1, "thread num")
+	v.tlsOn = fs.Bool("tls", false, "connect to the pool with TLS")
+	v.tlsSkipVerify = fs.Bool("tls-skip-verify", false, "skip TLS certificate verification")
+	v.rxLight = fs.Bool("rx-light", false, "use RandomX light mode instead of the full dataset")
+	v.config = fs.String("config", "", "JSON config file; command line flags take precedence")
+
+	v.nolog = fs.Int("nolog", 0, "write log file")
+	v.noprint = fs.Int("noprint", 0, "print stdout")
+	v.loglevel = fs.String("loglevel", "info", "log level")
+	v.profile = fs.Int("profile", 0, "open profile")
+	v.cpuprofile = fs.String("cpuprofile", "", "open cpuprofile")
+	v.memprofile = fs.String("memprofile", "", "open memprofile")
+	v.showVersion = fs.Bool("v", false, "show version and build info")
+	v.showVersionLong = fs.Bool("version", false, "show version and build info")
+	return v
+}
+
 func main() {
 
 	defer common.CrashLog()
 
-	ty := flag.String("type", "miner", "miner/benchmark/test")
-	algo := flag.String("algo", "rx/0", "algo name")
-	username := flag.String("user", "", "username")
-	password := flag.String("pass", "x", "password")
-	server := flag.String("server", "pool.supportxmr.com:3333", "pool server addr")
-	protocol := flag.String("protocol", "auto", "pool protocol: auto/cryptonote/bitcoin/verus")
-	thread := flag.Int("thread", 1, "thread num")
-	tlsOn := flag.Bool("tls", false, "connect to the pool with TLS")
-	tlsSkipVerify := flag.Bool("tls-skip-verify", false, "skip TLS certificate verification")
-	rxLight := flag.Bool("rx-light", false, "use RandomX light mode instead of the full dataset")
-
-	nolog := flag.Int("nolog", 0, "write log file")
-	noprint := flag.Int("noprint", 0, "print stdout")
-	loglevel := flag.String("loglevel", "info", "log level")
-	profile := flag.Int("profile", 0, "open profile")
-	cpuprofile := flag.String("cpuprofile", "", "open cpuprofile")
-	memprofile := flag.String("memprofile", "", "open memprofile")
-	showVersion := flag.Bool("v", false, "show version and build info")
-	showVersionLong := flag.Bool("version", false, "show version and build info")
-
+	opts := registerFlags(flag.CommandLine)
 	flag.Parse()
 
-	if *showVersion || *showVersionLong {
+	if *opts.showVersion || *opts.showVersionLong {
 		fmt.Println("go-cpuminer " + GetVersionInfo())
 		return
 	}
 
+	if err := applyConfigFile(flag.CommandLine, *opts.config); err != nil {
+		fmt.Println("config error:", err)
+		return
+	}
+
 	level := loggo.LEVEL_INFO
-	if loggo.NameToLevel(*loglevel) >= 0 {
-		level = loggo.NameToLevel(*loglevel)
+	if loggo.NameToLevel(*opts.loglevel) >= 0 {
+		level = loggo.NameToLevel(*opts.loglevel)
 	}
 	loggo.Ini(loggo.Config{
 		Level:     level,
 		Prefix:    "gocpuminer",
 		MaxDay:    3,
-		NoLogFile: *nolog > 0,
-		NoPrint:   *noprint > 0,
+		NoLogFile: *opts.nolog > 0,
+		NoPrint:   *opts.noprint > 0,
 	})
 	loggo.Info("start... (%s)", GetVersionInfo())
 
-	hash.SetRandomXLight(*rxLight)
+	hash.SetRandomXLight(*opts.rxLight)
 
-	if *profile > 0 {
-		go http.ListenAndServe("0.0.0.0:"+strconv.Itoa(*profile), nil)
+	if *opts.profile > 0 {
+		go http.ListenAndServe("0.0.0.0:"+strconv.Itoa(*opts.profile), nil)
 	}
 
-	if *cpuprofile != "" {
-		f, err := os.Create(*cpuprofile)
+	if *opts.cpuprofile != "" {
+		f, err := os.Create(*opts.cpuprofile)
 		if err != nil {
 			loggo.Error("Unable to create cpu profile: %v", err)
 			return
@@ -83,10 +127,10 @@ func main() {
 		defer pprof.StopCPUProfile()
 	}
 
-	if *memprofile != "" {
-		f, err := os.Create(*memprofile)
+	if *opts.memprofile != "" {
+		f, err := os.Create(*opts.memprofile)
 		if err != nil {
-			loggo.Error("Unable to create cpu profile: %v", err)
+			loggo.Error("Unable to create heap profile: %v", err)
 			return
 		}
 		timer := time.NewTimer(time.Minute * 20) // 20 minutes
@@ -99,22 +143,26 @@ func main() {
 	}
 
 	var r Runner
-	if *ty == "benchmark" {
-		b, err := NewBenchmark(*algo)
+	if *opts.ty == "benchmark" {
+		b, err := NewBenchmark(*opts.algo)
 		if err != nil {
 			loggo.Error("Error initializing Benchmark: %v", err)
 			return
 		}
 		r = b
-	} else if *ty == "test" {
-		t, err := NewTester(*algo)
+	} else if *opts.ty == "test" {
+		t, err := NewTester(*opts.algo)
 		if err != nil {
 			loggo.Error("Error initializing Benchmark: %v", err)
 			return
 		}
 		r = t
-	} else if *ty == "miner" {
-		m, err := NewMiner(*server, *algo, *username, *password, *thread, *tlsOn, *tlsSkipVerify, *protocol)
+	} else if *opts.ty == "miner" {
+		if len(opts.servers.servers) == 0 {
+			opts.servers.servers = []string{"pool.supportxmr.com:3333"}
+		}
+		loggo.Info("pools %v", opts.servers.servers)
+		m, err := NewMiner(opts.servers.servers, *opts.algo, *opts.username, *opts.password, *opts.thread, *opts.tlsOn, *opts.tlsSkipVerify, *opts.protocol)
 		if err != nil {
 			loggo.Error("Error initializing miner: %v", err)
 			return

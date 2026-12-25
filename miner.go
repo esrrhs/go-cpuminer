@@ -12,6 +12,7 @@ import (
 type poolClient interface {
 	hb()
 	submit(*JobResult)
+	Close()
 }
 
 type Miner struct {
@@ -29,7 +30,7 @@ type Miner struct {
 	stat *Stat
 }
 
-func NewMiner(server string, algo string, usrname string, password string, thread int, tlsOn bool, tlsSkipVerify bool, protocol string) (*Miner, error) {
+func NewMiner(servers []string, algo string, usrname string, password string, thread int, tlsOn bool, tlsSkipVerify bool, protocol string) (*Miner, error) {
 	m := &Miner{}
 
 	if usrname == "" {
@@ -50,28 +51,44 @@ func NewMiner(server string, algo string, usrname string, password string, threa
 		}
 	}
 
+	switch protocol {
+	case "", "auto", "cryptonote", "bitcoin", "verus", "solo":
+	default:
+		return nil, errors.New("unknown protocol " + protocol)
+	}
+	if (protocol == "bitcoin" || protocol == "verus") && al == nil {
+		return nil, errors.New("bitcoin stratum requires -algo")
+	}
+	if protocol == "solo" && len(servers) == 0 {
+		return nil, errors.New("solo mode requires -server daemon address")
+	}
+
 	m.jobs = make(chan *Job, 16)
 	m.result = make(chan *JobResult, 1024)
 	m.stat = &Stat{}
 
-	switch protocol {
-	case "", "auto", "cryptonote":
-		p, err := NewStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify)
+	if protocol == "solo" {
+		if len(servers) > 1 {
+			loggo.Warn("Solo mode uses the first server only, ignoring %v", servers[1:])
+		}
+		p, err := NewSolo(servers[0], al, usrname, m.jobs, m.stat)
 		if err != nil {
 			return nil, err
 		}
 		m.pool = p
-	case "bitcoin", "verus":
-		if al == nil {
-			return nil, errors.New("bitcoin stratum requires -algo")
+	} else {
+		create := func(server string, hooks *poolHooks) (poolClient, error) {
+			useBitcoin := protocol == "bitcoin" || protocol == "verus"
+			if useBitcoin {
+				return NewBStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify, hooks)
+			}
+			return NewStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify, hooks)
 		}
-		p, err := NewBStratum(server, al, usrname, password, m.jobs, m.stat, tlsOn, tlsSkipVerify)
+		pool, err := NewFailover(servers, create)
 		if err != nil {
 			return nil, err
 		}
-		m.pool = p
-	default:
-		return nil, errors.New("unknown protocol " + protocol)
+		m.pool = pool
 	}
 
 	if thread <= 0 {
@@ -102,6 +119,9 @@ func NewMiner(server string, algo string, usrname string, password string, threa
 
 func (m *Miner) Stop() {
 	m.exit = true
+	if m.pool != nil {
+		m.pool.Close()
+	}
 }
 
 func (m *Miner) Run() {
