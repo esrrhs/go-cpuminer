@@ -27,3 +27,15 @@ func SetGPU(enabled bool, device int) error {
 func gpuKawPowBatch(blob []byte, height uint64, count int, out []byte) bool {
 	return false
 }
+
+func gpuCNReady() bool {
+	return false
+}
+
+func gpuCNBatch() int {
+	return 0
+}
+
+func gpuCNBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	return false
+}

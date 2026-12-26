@@ -73,7 +73,7 @@ func (t *Tester) Run() {
 		if batch := hash.GPUBatchSize(algo); batch > 0 && job.size >= 40 {
 			n0 := wj.nonce0()
 			n1 := wj.nonce1()
-			hashes, mixes, ok := cy.SumMixBatch(wj.blob()[:job.size], algo, job.height, hash.TestKey, batch)
+			hashes, mixes, ok := cy.SumMixBatch(wj.blob()[:job.size], algo, job.height, hash.TestKey, batch, job.nonceOffset())
 			if ok {
 				for i := 0; i < batch; i++ {
 					if !wj.nextRound(kReserveCount, 1) {
@@ -87,9 +87,13 @@ func (t *Tester) Run() {
 						nonce := uint64(n0+uint32(i)) | uint64(n1)<<32
 						found := append([]byte(nil), wj.blob()[:job.size]...)
 						binary.LittleEndian.PutUint64(found[job.nonceOffset():], nonce)
+						var mix []byte
+						if mixes != nil {
+							mix = mixes[i*32 : (i+1)*32]
+						}
 						loggo.Warn("Tester find hash Algo=%v Nonce=%v Blob=%v Hash=%v Mix=%v Value=%v Target=%v",
 							algo, nonce, hex.EncodeToString(found),
-							hex.EncodeToString(sum), hex.EncodeToString(mixes[i*32:(i+1)*32]),
+							hex.EncodeToString(sum), hex.EncodeToString(mix),
 							binary.LittleEndian.Uint64(sum[24:]), job.target)
 						done++
 					}

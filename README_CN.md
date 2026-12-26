@@ -18,7 +18,7 @@
 - Kryptokrona 的共识算法是 CryptoNight Lite v1，用 `-algo cn-lite/1` 即可
 - 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS；另实现 Bitcoin Stratum（`-protocol bitcoin`）的订阅/授权/任务/提交，支持 `gr`、`kawpow/rvn`、yescrypt 系列与 yespower 系列；Verus 池走 `-protocol verus`，任务比普通 Bitcoin Stratum 多出 sapling root 与 solution 两个头部字段
 - RandomX 默认使用 256 MiB cache 和约 2 GiB dataset；`-rx-light` 跳过 dataset，速度会明显变慢
-- 可选的 CUDA 后端，用 `cuda` 构建标签隔离（cgo + NVIDIA 驱动；内核在运行时用 NVRTC 编译，找不到 NVRTC 时回退到内嵌的 compute_61 PTX），只覆盖 `kawpow/rvn`；默认构建仍是纯 Go
+- 可选的 CUDA 后端，用 `cuda` 构建标签隔离（cgo + NVIDIA 驱动；内核在运行时用 NVRTC 编译，找不到 NVRTC 时回退到内嵌的 compute_61 PTX），覆盖 `kawpow/rvn`、`cn/gpu`、`cn/ccx`；默认构建仍是纯 Go
 - 矿池下发尚未实现的算法时直接拒绝任务，不会用错误哈希去提交
 
 ## 编译
@@ -27,13 +27,13 @@
 go build
 ```
 
-可选的 CUDA 构建（仅 KawPow）：
+可选的 CUDA 构建（KawPow、cn/gpu、cn/ccx）：
 
 ```
 go build -tags cuda
 ```
 
-CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
+CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；`cn/gpu` 与 `cn/ccx` 每个哈希在显存中占 2 MiB scratchpad，按空闲显存选择批大小（2 的幂 256–4096，8 GB 显卡取 2048、约 4 GiB），显存不足时回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
 
 交叉编译各平台并打包：
 
@@ -120,7 +120,7 @@ HashVault 的 `:443` 使用自签证书：
 
 KawPow 在 CPU 上的作用是验证算法：单线程大约 70 H/s，与 GPU 矿机差几个数量级。KawPow 任务带 32 字节 header hash 和区块高度，矿工对 `header_hash || nonce`（8 字节 nonce）做哈希，提交字段是 `[user, job_id, nonce, mix_hash]`；难度只比较哈希高 64 位。
 
-用 `-tags cuda` 构建后，`kawpow/rvn` 默认走 NVIDIA GPU（`-gpu=false` 关闭，`-gpu-device` 选择显卡）。GPU 会在显存里生成当前 epoch 的 DAG：当前主网 epoch 约需 6 GiB，显存不足或找不到 CUDA 设备时会记录一次原因并继续用 CPU 计算。GTX 1070（8 GB，compute 6.1，epoch 0，批大小 8192，桌面上同时有其他程序占用 GPU）实测约 0.83 MH/s。多个 worker 共享同一块 GPU，批处理串行执行，通常 `-thread 1` 最快。其余算法（包括 `cn/gpu`、`cn/ccx`）仍在 CPU 上运行。
+用 `-tags cuda` 构建后，`kawpow/rvn` 默认走 NVIDIA GPU（`-gpu=false` 关闭，`-gpu-device` 选择显卡）。GPU 会在显存里生成当前 epoch 的 DAG：当前主网 epoch 约需 6 GiB，显存不足或找不到 CUDA 设备时会记录一次原因并继续用 CPU 计算。GTX 1070（8 GB，compute 6.1，epoch 0，批大小 8192）实测桌面有其他程序占用 GPU 时约 0.83 MH/s，GPU 空闲时约 1.25 MH/s。多个 worker 共享同一块 GPU，批处理串行执行，通常 `-thread 1` 最快。其余算法仍在 CPU 上运行。
 
 ### Fennec（yescryptr16）
 
@@ -262,8 +262,8 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 
 | 算法 | H/s | 说明 |
 | --- | ---: | --- |
-| `cn/ccx` | 13.1 | Conceal 旧哈希；无可用矿池 |
-| `cn/gpu` | 0.25 | Conceal 与 Ryo；2026-12-20 实测有可用矿池 |
+| `cn/ccx` | 13.1 | Conceal 旧哈希；无可用矿池；`-tags cuda` 可用 GPU |
+| `cn/gpu` | 0.25 | Conceal 与 Ryo；2026-12-20 实测有可用矿池；`-tags cuda` 可用 GPU |
 | `cn/upx2` | 321.7 | uPlexa 与 WrkzCoin |
 | `cn/gr-dark` | 67.2 | 仅 GhostRider 的一轮，不是矿池算法 |
 | `cn/gr-dark-lite` | 73.0 | 仅 GhostRider 的一轮，不是矿池算法 |
@@ -271,6 +271,8 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `cn/gr-lite` | 28.0 | 仅 GhostRider 的一轮，不是矿池算法 |
 | `cn/gr-turtle` | 157.2 | 仅 GhostRider 的一轮，不是矿池算法 |
 | `cn/gr-turtle-lite` | 163.6 | 仅 GhostRider 的一轮，不是矿池算法 |
+
+用 `-tags cuda` 构建后，`cn/gpu` 与 `cn/ccx` 走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希在显存中占 2 MiB scratchpad，批大小按空闲显存选择（8 GB 显卡取 2048、约 4 GiB）。GTX 1070（8 GB，compute 6.1，批大小 2048）实测 `cn/ccx` 约 450 H/s、`cn/gpu` 约 87 H/s，对应 CPU 单线程 13.1 与 0.25 H/s。显存不足或内核失败时会记录一次原因并回退 CPU。
 
 #### Argon2
 
@@ -326,7 +328,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | --- | ---: | --- |
 | `kawpow/rvn` | 48.4 | Ravencoin；CPU 回退路径，属于 GPU 算法 |
 
-用 `-tags cuda` 构建时，`kawpow/rvn` 改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0、桌面有并发 GPU 占用时约 0.83 MH/s）；要求见 Ravencoin 一节。
+用 `-tags cuda` 构建时，`kawpow/rvn`、`cn/gpu`、`cn/ccx` 改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0 下 KawPow 桌面有占用时约 0.83 MH/s、空闲时约 1.25 MH/s；CryptoNight 数值见 CryptoNight 扩展一节）；要求见 Ravencoin 一节。
 
 `verushash` 在把 Haraka 的 AES 轮换成 T 表之后从约 2730 H/s 提升到 6000 H/s 以上；`yescryptr16` 这一类内存困难的算法受标量吞吐限制，`pwxform` 占了七成以上时间，再往上需要 SIMD。
 

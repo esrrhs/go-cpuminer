@@ -18,7 +18,7 @@
 
 ## 现状
 
-阶段 0 提交 `2dcec3d`；阶段 0–15 全部完成。阶段 10–13 在 `plan/iteration-2-perf` 分支完成并合入 `master`（PR #7），阶段 14–15 在 `plan/iteration-3-robustness` 分支完成。
+阶段 0 提交 `2dcec3d`；阶段 0–16 全部完成。阶段 10–13 在 `plan/iteration-2-perf` 分支完成并合入 `master`（PR #7），阶段 14–15 在 `plan/iteration-3-robustness` 分支完成并合入 `master`（PR #8），阶段 16 在 `plan/iteration-4-cuda-cn` 分支完成。
 
 当前能计算的算法：
 
@@ -585,6 +585,28 @@ NiceHash：
 - 实测（GTX 1070 8 GB，compute 6.1，驱动 582.78，epoch 0，批大小 8192，测试时桌面上同时有其他程序占用 GPU）：向量与批内 nonce 校验通过，NVRTC 与内嵌 PTX 两条路径都通过；benchmark 约 0.83 MH/s（同一环境纯 CPU 约 70 H/s）；epoch 0 DAG 构建约 20 秒。当前主网 epoch 的 DAG 约 6 GiB，8 GB 显卡在桌面占用较低时才能容纳，显存不足时按设计回退 CPU。
 - 限制：`cn/gpu`、`cn/ccx` 等其余算法暂未提供 GPU 内核；cuda 构建需要 cgo 与 C 编译器，默认构建不受影响；多个 worker 共享同一块 GPU，批处理串行执行，`-thread 1` 通常最快。
 
+## 阶段 16：CUDA 支持 `cn/gpu` 与 `cn/ccx`
+
+要做的事：
+
+- 沿用阶段 15 的 `cuda` 构建标签、驱动动态加载、NVRTC 编译与内嵌 PTX 回退，新增 `hash/cn_cuda.cu` 与 `hash/cn_cuda.ptx`，实现 `cn/gpu` 与 `cn/ccx` 内核；不依赖硬件 AES，AES T 表由 `hash/cn_cuda_tables.go` 从 S-box 生成后上传显存，内核每个 block 载入共享内存。
+- 每个线程处理一个哈希，显存中独占 2 MiB scratchpad；按空闲显存选择批大小（2 的幂 256–4096，且整除 32768），8 GB 显卡取 2048（约 4 GiB）。内核只写出最终 25 字 Keccak 状态，主机侧用现有 `cnFinalHash` 收尾，`cn/gpu` 直接取前 4 个字。
+- 批内 nonce 由内核在 `nonceOffset` 处替换低 32 位实现，worker/tester 传入 `job.nonceOffset()`；`cn/gpu`、`cn/ccx` 没有 mix，`SumMixBatch` 返回 nil mix，worker/tester 按空 mix 处理。
+- 显存不足、内核编译或执行失败时记录一次日志并禁用 CN GPU 路径回退 CPU，不影响 KawPow；`-gpu=false` 可整体关闭。
+
+验收：
+
+- `cn/gpu` 与 `cn/ccx` 的官方向量在 GPU 上与 CPU 逐位一致，批内 nonce 递增与 CPU 逐位一致；NVRTC 与内嵌 PTX 两条路径都通过。
+- worker 批处理路径对 `cn/ccx`（无 mix）验证 nonce 顺序与提交哈希；`-type benchmark` 在 cuda 构建下输出两者 GPU 算力；默认构建与测试保持不变。
+
+### 阶段 16 进展
+
+- 内核：`hash/cn_cuda.cu` 实现 `cn_gpu_hash` 与 `cn_ccx_hash`，与 `hash/cn_gpu.go`、`hash/cn_ext.go` 逐位对齐（float32 全部使用 `__fadd_rn`/`__fmul_rn`/`__fdiv_rn` 等显式舍入指令，PTX 中无 FMA）；`hash/cn_cuda.ptx` 为 compute_61 内嵌回退；`hash/cn_cuda_tables.go` 生成 T 表与 S-box、powx 并在初始化时上传。
+- Go 侧：`hash/cuda.go` 增加 CN 模块加载、按显存选批大小、scratchpad 延迟分配与状态回读；`hash/gpu.go` 的 `GPUAlgo`/`GPUBatchSize` 覆盖 `cn/gpu`、`cn/ccx`，`SumMixBatch` 增加 `nonceOffset` 参数并支持无 mix 算法；`hash/hash.go` 的单哈希路径也走 GPU。
+- 测试：`hash/cuda_cn_test.go` 覆盖两个算法的向量与批内 nonce（NVRTC 与内嵌 PTX 均通过）；`cuda_worker_test.go` 增加 `TestCNCCXGPUWorkerBatch` 覆盖无 mix 的 worker 批处理。
+- 实测（GTX 1070 8 GB，compute 6.1，批大小 2048，4 GiB scratchpad）：`cn/ccx` 约 450 H/s（CPU 13.1 H/s，约 35 倍），`cn/gpu` 约 87 H/s（CPU 0.25 H/s，约 350 倍）。`cn/gpu` 单线程单哈希约 25–33 秒，依赖批并行；两个内核寄存器占用较高（`cn/gpu` 约 235、`cn/ccx` 约 206），后续仍有优化空间。
+- 限制：显存不足（小于约 1.5 GiB 空闲）或内核失败时回退 CPU；cuda 构建仍需要 cgo 与 C 编译器；`cn/gpu`、`cn/ccx` 的 GPU 路径只在 NVIDIA 显卡上生效。
+
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
@@ -615,8 +637,9 @@ NiceHash：
 14. 阶段 13：工程与文档收尾。
 15. 阶段 14：协议健壮性补齐（看门狗、solo 多节点、Verus 真实区块校验）。
 16. 阶段 15：可选 CUDA 后端（KawPow）。
+17. 阶段 16：CUDA 支持 `cn/gpu` 与 `cn/ccx`。
 
-阶段 0–15 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–16 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -638,11 +661,12 @@ NiceHash：
 | 13 工程与文档收尾 | 完成 | 2026-12-25：CI 增加 `go vet ./...` 与 `go test -race .`（主包）；修掉 worker 旧任务无 sleep 自旋与 `Stop()` 标志数据竞争（`-race` 抓到）；README 性能表按 10 个算法家族拆分并新增任务长度限制表；`-config` JSON 支持与测试。 |
 | 14 协议健壮性补齐 | 完成 | 2026-12-26：矿池无任务看门狗（120 秒无 job/target 断开重连，连续 3 次计为失败换池，测试 80ms 阈值验证）；solo 多节点 failover（启动跳过 500 节点、运行中失败切换并提交，均有假节点测试）；Verus 真实区块 2000000 校验：带 CompactSize 前缀的 `header+solution` 精确复现区块哈希并通过 target，不带前缀则不能，布局锁进 `hash/verus_realblock_test.go`。发现当前主网 solution 描述符版本 9 对应 VerusHash V2_3，本仓库仅 V2_2，矿池 `extra` 为 281 字节，矿池路径仍未验证。 |
 | 15 可选 CUDA 后端 | 完成 | 2026-12-26：`cuda` 构建标签 + cgo，动态加载驱动 API，NVRTC 运行时编译 + compute_61 内嵌 PTX 回退，默认构建与五平台 CI 不变；阶段 15 只覆盖 `kawpow/rvn`，`cn/gpu` 与 `cn/ccx` 留待后续。4 组向量与批内 nonce 在 NVRTC 与 PTX 两条路径均与 CPU 逐位一致；GTX 1070（epoch 0，批大小 8192，桌面有并发 GPU 占用）benchmark 约 0.83 MH/s；当前 epoch DAG 约 6 GiB，显存不足时回退 CPU。 |
+| 16 CUDA `cn/gpu`/`cn/ccx` | 完成 | 2026-12-26：`hash/cn_cuda.cu` + `hash/cn_cuda.ptx` 实现 `cn/gpu` 与 `cn/ccx` 内核，T 表由 Go 生成上传、每线程 2 MiB 显存 scratchpad，按空闲显存选批大小（8 GB 卡 2048）；向量与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径与 CPU 逐位一致，worker 批处理覆盖 `cn/ccx` 无 mix 路径。GTX 1070 实测 `cn/ccx` 约 450 H/s（CPU 13.1 H/s）、`cn/gpu` 约 87 H/s（CPU 0.25 H/s）；显存不足或内核失败时回退 CPU。 |
 
-## 下一轮候选（阶段 16 起）
+## 下一轮候选（阶段 17 起）
 
 按价值排序，开工前先确认目标矿池或节点仍在运行：
 
 1. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
 2. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
-3. 扩展 CUDA 后端到 `cn/gpu`、`cn/ccx`：沿用阶段 15 的驱动加载、NVRTC/PTX 回退与批处理接口，新增对应内核与向量测试。
+3. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。
