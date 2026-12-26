@@ -20,7 +20,7 @@ CPU miner written in pure Go.
 - Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
 - Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, `verushash`, the yescrypt variants and the yespower family; Verus pools (`-protocol verus`) use the same calls with the extra sapling root and solution header fields
 - RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
-- Optional CUDA backend for `kawpow/rvn`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds), the three Argon2 algorithms, `astrobwt` and `verushash` behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go. RandomX, yespower/yescrypt and the GhostRider core hashes still hash on the CPU
+- Optional CUDA backend for `kawpow/rvn`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds), the three Argon2 algorithms, `astrobwt`, `verushash`, all yespower variants and the four yescrypt variants behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go. RandomX and the GhostRider core hashes still hash on the CPU
 - Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
 ## Build
@@ -29,13 +29,13 @@ CPU miner written in pure Go.
 go build
 ```
 
-Optional CUDA build (KawPow, CryptoNight, Argon2, AstroBWT and VerusHash):
+Optional CUDA build (KawPow, CryptoNight, Argon2, AstroBWT, VerusHash and yespower/yescrypt):
 
 ```
 go build -tags cuda
 ```
 
-The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; CryptoNight keeps one scratchpad per hash in VRAM (sized by the variant: 128 KiB to 4 MiB) and chooses a batch size (power of two, 256-4096) from free VRAM, so an 8 GB card gets 2048 hashes for 2 MiB variants and 1024 for `cn-heavy/*` (about 4 GiB either way). Argon2 keeps its 256 KiB or 1 MiB memory blocks per hash in the same shared scratchpad and picks a batch of up to 8192 hashes from free VRAM. AstroBWT needs about 10.3 MiB of workspace per hash (two stages of Salsa20 bytes plus two index arrays), so its batch is at most 512 hashes (about 5.1 GiB) on an 8 GB card and shrinks with free VRAM. VerusHash keeps a 9472-byte key workspace per hash (the 8832-byte CLHash key plus 640 bytes of keyed round constants) and batches up to 4096 hashes (about 37 MiB) on an 8 GB card; it uses software AES T-tables and CLMUL on GPUs without hardware AES. All of them fall back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
+The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; CryptoNight keeps one scratchpad per hash in VRAM (sized by the variant: 128 KiB to 4 MiB) and chooses a batch size (power of two, 256-4096) from free VRAM, so an 8 GB card gets 2048 hashes for 2 MiB variants and 1024 for `cn-heavy/*` (about 4 GiB either way). Argon2 keeps its 256 KiB or 1 MiB memory blocks per hash in the same shared scratchpad and picks a batch of up to 8192 hashes from free VRAM. AstroBWT needs about 10.3 MiB of workspace per hash (two stages of Salsa20 bytes plus two index arrays), so its batch is at most 512 hashes (about 5.1 GiB) on an 8 GB card and shrinks with free VRAM. VerusHash keeps a 9472-byte key workspace per hash (the 8832-byte CLHash key plus 640 bytes of keyed round constants) and batches up to 4096 hashes (about 37 MiB) on an 8 GB card; it uses software AES T-tables and CLMUL on GPUs without hardware AES. yespower/yescrypt keep the S-box slices (8 KiB for yespower 0.5, 96 KiB for yespower 1.0), the b/x blocks and the N*r*128-byte V array per hash (2 MiB to 16 MiB), so their batch size shrinks with VRAM from 1024 down (1024 for r=8/N=2048, 512 for r=32/N=2048 and r=16/N=4096, 256 for N=4096/r=32 on an 8 GB card, keeping a 1.5 GiB margin). All of them fall back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
 
 Cross-compile all platforms and zip artifacts:
 
@@ -334,7 +334,7 @@ With `-tags cuda`, `astrobwt` hashes on an NVIDIA GPU (`-gpu=false` disables it)
 | --- | ---: | --- |
 | `kawpow/rvn` | 48.4 | Ravencoin; CPU fallback, GPU algorithm |
 
-With `-tags cuda`, `kawpow/rvn` and all CryptoNight variants (classic, `cn/gpu`, `cn/ccx`, `cn/upx2`, `cn/gr-*`) hash on an NVIDIA GPU instead (KawPow about 0.83 MH/s under desktop load and 1.25 MH/s idle on a GTX 1070 in epoch 0; CryptoNight numbers in the CryptoNight sections); see the Ravencoin section for requirements.
+With `-tags cuda`, `kawpow/rvn` and all CryptoNight variants (classic, `cn/gpu`, `cn/ccx`, `cn/upx2`, `cn/gr-*`) hash on an NVIDIA GPU instead (KawPow about 0.83 MH/s under desktop load and 1.25 MH/s idle on a GTX 1070 in epoch 0; CryptoNight numbers in the CryptoNight sections); see the Ravencoin section for requirements. The same build also runs Argon2, AstroBWT, VerusHash and all yespower/yescrypt variants on the GPU: on a GTX 1070 with the embedded PTX, `yespower-tide` reaches about 400 H/s, `yescryptr8` about 347 H/s, `yespower` about 100 H/s, `yescryptr16` about 78 H/s and `yespower-wavi` about 24.5 H/s in batches of 256-1024, roughly 2.4-4.6x the single-thread CPU numbers in the tables; single hashes are slow because each thread walks its own S-box and V array in VRAM, so the GPU path relies on batching.
 
 `verushash` went from about 2730 H/s to over 6000 H/s once Haraka's AES round used T-tables. The memory-hard yescrypt/yespower variants are limited by scalar throughput: `pwxform` accounts for more than 70% of their time, so closing that gap needs SIMD.
 

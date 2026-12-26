@@ -319,6 +319,17 @@ int cuda_launch_verushash(void *fn, unsigned int grid, unsigned int block,
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
 
+int cuda_launch_yespower(void *fn, unsigned int grid, unsigned int block,
+                         u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                         u32 count, u64 pers, u32 persLen, int persFromInput,
+                         int version, u32 n, u32 r, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &pers, &persLen, &persFromInput, &version, &n, &r,
+	                 &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
 int cuda_ctx_sync(void) {
 	cuda_ctx_set();
 	return g_cu.cuCtxSynchronize();
@@ -480,6 +491,12 @@ var verushashSource []byte
 //go:embed verushash_cuda.ptx
 var verushashPTX []byte
 
+//go:embed yespower_cuda.cu
+var yespowerSource []byte
+
+//go:embed yespower_cuda.ptx
+var yespowerPTX []byte
+
 var (
 	gpuMu              sync.Mutex
 	gpuState           *cudaState
@@ -488,6 +505,7 @@ var (
 	gpuArgon2ReadyOn   atomic.Bool
 	gpuAstroBWTReadyOn atomic.Bool
 	gpuVerusReadyOn    atomic.Bool
+	gpuYespowerReadyOn atomic.Bool
 )
 
 type cudaState struct {
@@ -563,6 +581,13 @@ type cudaState struct {
 	verusRCPtr  uint64
 	verusFailed bool
 	verusErr    error
+
+	yespowerModule  unsafe.Pointer
+	fnYespower      unsafe.Pointer
+	yespowerSource  string
+	yespowerPersPtr uint64
+	yespowerFailed  bool
+	yespowerErr     error
 
 	smCount    int
 	occBlocks  int
@@ -668,6 +693,7 @@ func cudaInit(device int) (*cudaState, error) {
 	gpuArgon2ReadyOn.Store(true)
 	gpuAstroBWTReadyOn.Store(true)
 	gpuVerusReadyOn.Store(true)
+	gpuYespowerReadyOn.Store(true)
 	loggo.Info("CUDA GPU ready: %s", st.info())
 	return st, nil
 }
@@ -922,10 +948,15 @@ func (st *cudaState) freeCN() {
 		C.cuda_mem_free(C.ulonglong(st.verusRCPtr))
 		st.verusRCPtr = 0
 	}
+	if st.yespowerPersPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.yespowerPersPtr))
+		st.yespowerPersPtr = 0
+	}
 	gpuCNReadyOn.Store(false)
 	gpuArgon2ReadyOn.Store(false)
 	gpuAstroBWTReadyOn.Store(false)
 	gpuVerusReadyOn.Store(false)
+	gpuYespowerReadyOn.Store(false)
 }
 
 func (st *cudaState) destroy() {
@@ -1751,6 +1782,180 @@ func gpuVerusBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool
 		st.verusErr = err
 		gpuVerusReadyOn.Store(false)
 		loggo.Warn("CUDA VerusHash disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+// gpuYespowerReady reports whether the yespower/yescrypt CUDA kernel can be used.
+func gpuYespowerReady() bool { return gpuYespowerReadyOn.Load() }
+
+// yespowerScratchBytes is the per-hash workspace of yespower_hash: the S-box
+// slices, the b and x blocks (128*r bytes each) and the N*r*128-byte V array.
+func yespowerScratchBytes(v yespowerVariant) uint64 {
+	sliceBytes := uint64(1024) * 4
+	slices := 2
+	if v.version != yespower05 {
+		sliceBytes = uint64(8192) * 4
+		slices = 3
+	}
+	bBytes := uint64(128) * uint64(v.r)
+	return uint64(slices)*sliceBytes + 2*bBytes + uint64(v.n)*bBytes
+}
+
+func yespowerBatchForMem(freeMiB uint64, v yespowerVariant) int {
+	perHash := yespowerScratchBytes(v)
+	for _, batch := range []int{1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
+		needMiB := (uint64(batch)*perHash + (1 << 20) - 1) >> 20
+		if freeMiB >= needMiB+1536 {
+			return batch
+		}
+	}
+	return 0
+}
+
+// gpuYespowerBatch returns the nonce count per GPU batch for a yespower or
+// yescrypt variant, sized so its per-hash workspaces fit next to a 1.5 GiB
+// safety margin.
+func gpuYespowerBatch(algo string) int {
+	if !gpuYespowerReadyOn.Load() {
+		return 0
+	}
+	v, ok := yespowerVariants[algo]
+	if !ok {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return yespowerBatchForMem(freeMiB, v)
+}
+
+func (st *cudaState) loadYespowerModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, yespowerSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA yespower NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = yespowerPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load yespower CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("yespower_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel yespower_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	var pers C.ulonglong
+	if code := int(C.cuda_mem_alloc(&pers, C.ulonglong(256))); code != 0 {
+		return cudaErr("cuMemAlloc yespower pers", code)
+	}
+	st.yespowerModule = module
+	st.fnYespower = fn
+	st.yespowerSource = source
+	st.yespowerPersPtr = uint64(pers)
+	return nil
+}
+
+func (st *cudaState) yespowerHashBatch(blob []byte, algo string, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("yespower blob length %d out of range", len(blob))
+	}
+	v, ok := yespowerVariants[algo]
+	if !ok {
+		return fmt.Errorf("no CUDA kernel for %s", algo)
+	}
+	batch := yespowerBatchForMem(st.freeMiB, v)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("yespower batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("yespower output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnYespower == nil {
+		if err := st.loadYespowerModule(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureScratch(uint64(count) * yespowerScratchBytes(v)); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD yespower blob", code)
+	}
+	if len(v.pers) > 0 {
+		if code := int(C.cuda_memcpy_htod(C.ulonglong(st.yespowerPersPtr), unsafe.Pointer(&v.pers[0]), C.ulonglong(len(v.pers)))); code != 0 {
+			return cudaErr("cuMemcpyHtoD yespower pers", code)
+		}
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("yespower nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	persFromInput := 0
+	if v.persFromInput {
+		persFromInput = 1
+	}
+	const block = 64
+	grid := (count + block - 1) / block
+	if code := int(C.cuda_launch_yespower(st.fnYespower, C.uint(grid), C.uint(block),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.ulonglong(st.yespowerPersPtr), C.uint(len(v.pers)),
+		C.int(persFromInput), C.int(v.version), C.uint(v.n), C.uint(v.r),
+		C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel yespower_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize yespower_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH yespower out", code)
+	}
+	return nil
+}
+
+func gpuYespowerBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuYespowerReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.yespowerFailed {
+		return false
+	}
+	if err := st.yespowerHashBatch(blob, algo, count, nonceOffset, out); err != nil {
+		st.yespowerFailed = true
+		st.yespowerErr = err
+		gpuYespowerReadyOn.Store(false)
+		loggo.Warn("CUDA yespower disabled: %v (falling back to CPU)", err)
 		return false
 	}
 	return true

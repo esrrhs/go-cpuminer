@@ -686,6 +686,26 @@ NiceHash：
 - 测试：`hash/cuda_verushash_test.go` 比较 4 条官方向量（单哈希）与 128 个批内 nonce 结果；NVRTC 与内嵌 PTX 均通过。GTX 1070 内嵌 PTX 128 个哈希约 6.4 ms（约 2 万 H/s，CPU 单线程约 6000 H/s），单哈希约 1.8 ms。
 - 限制：RandomX、yespower/yescrypt、GhostRider 核心哈希仍为 CPU 实现；VerusHash 仍为 V2_2，阶段 14 记录的 V2_3 差异不变。
 
+## 阶段 21：CUDA 支持 yespower / yescrypt
+
+要做的事：
+
+- 新增 `hash/yespower_cuda.cu` 与 compute_61 内嵌 PTX，逐位移植 `hash/yespower.go`：SHA-256、PBKDF2-HMAC-SHA256（一轮迭代）、S 盒填充 `smix1(b, 1, len(S)/32, S, x)`、`smix1`/`smix2` 与 pwxform（yespower 1.0 的 S 盒写回与三片轮换）、Salsa20/8 与 Salsa20/2，以及两条收尾路径（yescrypt 0.5 的 PBKDF2 加可选个人化 HMAC/SHA-256，yespower 1.0 的尾部 64 字节 HMAC）。
+- 每线程在共享显存中占一份工作区：S 盒片（yespower 0.5 8 KiB，yespower 1.0 96 KiB）、b/x 块（128*r 字节各一份）与 V 数组（N*128*r 字节，2 MiB 到 16 MiB）；批大小按空闲显存从 1024 递减（保留 1.5 GiB 余量），8 GB 卡对 r=8/N=2048 取 1024、对 r=32/N=2048 与 r=16/N=4096 取 512、对 N=4096/r=32 取 256。
+- 模块惰性加载，失败回退 CPU；`GPUAlgo`、`GPUBatchSize`、`SumMixBatch` 与单哈希 `Sum` 接入全部 12 个变体。
+
+验收：
+
+- 12 个 yespower/yescrypt 变体的官方向量（单哈希）与批内 nonce 与 CPU 逐位一致，NVRTC 与内嵌 PTX 两条路径都通过。
+- `go build ./...`、`go vet ./...`、`go test ./...` 与 `go test -tags cuda ./...` 全部通过。
+
+### 阶段 21 进展
+
+- 内核：`hash/yespower_cuda.cu`（约 1.4 MiB compute_61 PTX）实现 SHA-256、PBKDF2、pwxform、Salsa20 与 smix1/smix2；`hash/cuda.go` 增加 yespower/yescrypt 惰性模块加载、个人化缓冲上传、按变体计算工作区与批大小。
+- 测试：`hash/cuda_yespower_test.go` 对全部 12 个变体比较 GPU 与 CPU 的单哈希和 4 个批内 nonce；NVRTC 与内嵌 PTX 均通过。
+- 实测（GTX 1070，内嵌 PTX）：`yespower-tide` 批 1024 约 400 H/s（CPU 91 H/s）、`yescryptr8` 批 1024 约 347 H/s（CPU 76 H/s）、`yespower` 批 512 约 100 H/s（CPU 25 H/s）、`yescryptr16` 批 512 约 78 H/s（CPU 18 H/s）、`yespower-wavi` 批 256 约 24.5 H/s（CPU 10.3 H/s）；单线程单哈希延迟 0.4–4.4 秒，依赖批并行。
+- 限制：RandomX、GhostRider 核心哈希仍为 CPU 实现；yespower 1.0 的 96 KiB S 盒与 V 数组放在显存中，延迟较高，GPU 相对 CPU 只有约 2.4–4.6 倍。
+
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
@@ -721,8 +741,9 @@ NiceHash：
 19. 阶段 18：CUDA 支持 Argon2。
 20. 阶段 19：CUDA 支持 AstroBWT。
 21. 阶段 20：CUDA 支持 VerusHash。
+22. 阶段 21：CUDA 支持 yespower / yescrypt。
 
-阶段 0–20 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–21 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -749,12 +770,13 @@ NiceHash：
 | 18 CUDA Argon2 | 完成 | 2026-12-26：新增 `hash/argon2_cuda.cu` + 内嵌 compute_61 PTX（约 880 KiB），移植 x/crypto/argon2 的 Argon2id p=1 路径（BLAKE2b H0/初始块/密钥提取、块压缩、数据无关与相关寻址），覆盖 `argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`；每线程 256 KiB/1 MiB 内存块，共享 scratchpad 复用，按空闲显存选批（4096/8192）；模块惰性加载，NVRTC 与内嵌 PTX 两条路径均通过，官方向量与 64 个批内 nonce 与 CPU 逐位一致。 |
 | 19 CUDA AstroBWT | 完成 | 2026-12-26：新增 `hash/astrobwt_cuda.cu` + 内嵌 compute_61 PTX（约 300 KiB），每哈希一个 32 线程 block，内核内完成 SHA3-256、Salsa20 与稳定 8 位 LSD 基数排序（等价于 CPU 计数排序加插入排序），工作区约 10.3 MiB，批上限 512；NVRTC 与内嵌 PTX 两条路径的官方向量与批内 nonce 均与 CPU 逐位一致，吞吐低于 CPU，定位为卸载路径。 |
 | 20 CUDA VerusHash | 完成 | 2026-12-26：新增 `hash/verushash_cuda.cu` + 内嵌 compute_61 PTX（约 330 KiB），逐位移植 Haraka-512/256、软件 CLMUL/mulhrs/shuffle、AES 轮（复用 CN 的 Rijndael T 表）与 CLHash sv2_2 八个分支；每线程 9472 字节 key 工作区，批上限 4096；4 条官方向量与 128 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致，GTX 1070 约 2 万 H/s。 |
+| 21 CUDA yespower/yescrypt | 完成 | 2026-12-26：新增 `hash/yespower_cuda.cu` + 内嵌 compute_61 PTX（约 1.4 MiB），逐位移植 SHA-256、PBKDF2、pwxform、Salsa20 与 smix1/smix2；每线程显存工作区含 S 盒片、b/x 块与 V 数组，批大小 256–1024；12 个变体的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；GTX 1070 吞吐为 CPU 的约 2.4–4.6 倍（`yespower-tide` 约 400 H/s）。 |
 
-## 下一轮候选（阶段 21 起）
+## 下一轮候选（阶段 22 起）
 
 按价值排序，开工前先确认目标矿池或节点仍在运行：
 
-1. CUDA 支持剩余算法：yespower/yescrypt 12 个变体、GhostRider 15 个核心哈希、RandomX 5 个变体；每个家族单独成阶段，要求 GPU 与 CPU 逐位一致。
+1. CUDA 支持剩余算法：GhostRider 15 个核心哈希、RandomX 5 个变体；每个家族单独成阶段，要求 GPU 与 CPU 逐位一致。
 2. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
 3. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
 4. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。

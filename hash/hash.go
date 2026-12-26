@@ -155,6 +155,11 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return verusHash(blob)
 	}
 	if v, ok := yespowerVariants[algo]; ok {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return yespowerSum(blob, v)
 	}
 	if _, ok := argon2Variants[algo]; ok {

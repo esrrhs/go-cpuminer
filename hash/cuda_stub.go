@@ -75,3 +75,15 @@ func gpuVerusBatch() int {
 func gpuVerusBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
 	return false
 }
+
+func gpuYespowerReady() bool {
+	return false
+}
+
+func gpuYespowerBatch(algo string) int {
+	return 0
+}
+
+func gpuYespowerBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	return false
+}
