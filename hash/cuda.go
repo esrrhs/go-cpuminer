@@ -272,6 +272,15 @@ int cuda_launch_kawpow(void *fn, unsigned int grid, unsigned int block,
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
 
+int cuda_launch_cn(void *fn, unsigned int grid, unsigned int block,
+                   u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                   u32 count, u64 tables, u64 scratch, u64 outStates) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &tables, &scratch, &outStates };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
 int cuda_ctx_sync(void) {
 	cuda_ctx_set();
 	return g_cu.cuCtxSynchronize();
@@ -409,10 +418,18 @@ var kawpowSource []byte
 //go:embed kawpow_cuda.ptx
 var kawpowPTX []byte
 
+//go:embed cn_cuda.cu
+var cnSource []byte
+
+//go:embed cn_cuda.ptx
+var cnPTX []byte
+
 var (
-	gpuMu    sync.Mutex
-	gpuState *cudaState
-	gpuOn    atomic.Bool
+	gpuMu        sync.Mutex
+	gpuState     *cudaState
+	gpuOn        atomic.Bool
+	gpuCNReadyOn atomic.Bool
+	gpuCNBatchN  atomic.Int32
 )
 
 type cudaState struct {
@@ -449,6 +466,19 @@ type cudaState struct {
 	progDevPtr uint64
 	progNumber uint32
 	hasProgram bool
+
+	cnModule    unsafe.Pointer
+	fnCNGPU     unsafe.Pointer
+	fnCNCCX     unsafe.Pointer
+	cnSource    string
+	cnBatch     int
+	cnTablesPtr uint64
+	cnBlobPtr   uint64
+	cnScratch   uint64
+	cnStates    uint64
+	cnHost      []byte
+	cnFailed    bool
+	cnErr       error
 
 	smCount    int
 	occBlocks  int
@@ -526,6 +556,9 @@ func cudaInit(device int) (*cudaState, error) {
 		st.destroy()
 		return nil, err
 	}
+	if err := st.loadCNModule(); err != nil {
+		loggo.Warn("CUDA CryptoNight kernels unavailable: %v", err)
+	}
 	if err := st.allocBuffers(); err != nil {
 		st.destroy()
 		return nil, err
@@ -542,13 +575,37 @@ func cudaInit(device int) (*cudaState, error) {
 	if code := int(C.cuda_occupancy(st.fnHash, 256, &blocks)); code == 0 {
 		st.occBlocks = int(blocks)
 	}
+	if st.fnCNGPU != nil {
+		st.cnBatch = cnBatchForFree(st.freeMiB)
+		if st.cnBatch > 0 {
+			gpuCNBatchN.Store(int32(st.cnBatch))
+			gpuCNReadyOn.Store(true)
+		}
+	}
 	loggo.Info("CUDA GPU ready: %s", st.info())
 	return st, nil
 }
 
+// cnBatchForFree picks the CryptoNight batch size (hashes per launch, each
+// with a 2 MiB scratchpad) that fits next to a 1 GiB safety margin. Powers of
+// two up to 4096 divide the 32768-nonce worker reserve block.
+func cnBatchForFree(freeMiB uint64) int {
+	for _, batch := range []int{4096, 2048, 1024, 512, 256} {
+		need := uint64(batch)*2 + 1024
+		if freeMiB >= need {
+			return batch
+		}
+	}
+	return 0
+}
+
 func (st *cudaState) info() string {
-	return fmt.Sprintf("%s compute %d.%d, %d SMs, %d blocks/SM for kawpow_hash, %d MiB free of %d MiB, %s",
-		st.name, st.major, st.minor, st.smCount, st.occBlocks, st.freeMiB, st.totalMiB, st.moduleSource)
+	cn := "CN unavailable"
+	if st.fnCNGPU != nil && st.cnBatch > 0 {
+		cn = fmt.Sprintf("CN %s batch %d", st.cnSource, st.cnBatch)
+	}
+	return fmt.Sprintf("%s compute %d.%d, %d SMs, %d blocks/SM for kawpow_hash, %d MiB free of %d MiB, %s, %s",
+		st.name, st.major, st.minor, st.smCount, st.occBlocks, st.freeMiB, st.totalMiB, st.moduleSource, cn)
 }
 
 // GPUInfo describes the active GPU and kernel occupancy, or says the CUDA
@@ -626,6 +683,70 @@ func (st *cudaState) loadModule() error {
 	return nil
 }
 
+func (st *cudaState) loadCNModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, cnSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA CN NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = cnPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load CN CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	st.cnModule = module
+	st.cnSource = source
+	getFn := func(name string) (unsafe.Pointer, error) {
+		cName := C.CString(name)
+		defer C.free(unsafe.Pointer(cName))
+		var fn unsafe.Pointer
+		if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+			return nil, fmt.Errorf("find kernel %s: %v", name, cudaErr("cuModuleGetFunction", code))
+		}
+		return fn, nil
+	}
+	fnGPU, err := getFn("cn_gpu_hash")
+	if err != nil {
+		return err
+	}
+	fnCCX, err := getFn("cn_ccx_hash")
+	if err != nil {
+		return err
+	}
+	tab := cnBuildTables()
+	var tables C.ulonglong
+	if code := int(C.cuda_mem_alloc(&tables, C.ulonglong(len(tab)*4))); code != 0 {
+		return cudaErr("cuMemAlloc cn tables", code)
+	}
+	if code := int(C.cuda_memcpy_htod(tables, unsafe.Pointer(&tab[0]), C.ulonglong(len(tab)*4))); code != 0 {
+		C.cuda_mem_free(tables)
+		return cudaErr("cuMemcpyHtoD cn tables", code)
+	}
+	var blob C.ulonglong
+	if code := int(C.cuda_mem_alloc(&blob, C.ulonglong(4096))); code != 0 {
+		C.cuda_mem_free(tables)
+		return cudaErr("cuMemAlloc cn blob", code)
+	}
+	st.fnCNGPU = fnGPU
+	st.fnCNCCX = fnCCX
+	st.cnTablesPtr = uint64(tables)
+	st.cnBlobPtr = uint64(blob)
+	return nil
+}
+
 func (st *cudaState) allocBuffers() error {
 	padded := (gpuBatchCount + 15) &^ 15
 	// Hashes occupy the first padded*32 bytes, mixes the next padded*32, so
@@ -670,9 +791,32 @@ func (st *cudaState) freeEpoch() {
 	st.hasEpoch = false
 }
 
+func (st *cudaState) freeCN() {
+	if st.cnScratch != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnScratch))
+		st.cnScratch = 0
+	}
+	if st.cnStates != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnStates))
+		st.cnStates = 0
+	}
+	if st.cnTablesPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnTablesPtr))
+		st.cnTablesPtr = 0
+	}
+	if st.cnBlobPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnBlobPtr))
+		st.cnBlobPtr = 0
+	}
+	st.cnHost = nil
+	gpuCNReadyOn.Store(false)
+	gpuCNBatchN.Store(0)
+}
+
 func (st *cudaState) destroy() {
 	st.freeEpoch()
 	st.freeBuffers()
+	st.freeCN()
 	if st.ctx != nil {
 		C.cuda_context_destroy(st.ctx)
 		st.ctx = nil
@@ -842,6 +986,143 @@ func gpuKawPowBatch(blob []byte, height uint64, count int, out []byte) bool {
 		st.failedEpoch = epoch
 		st.failedErr = err
 		loggo.Warn("CUDA KawPow hash failed for epoch %d: %v (falling back to CPU)", epoch, err)
+		return false
+	}
+	return true
+}
+
+func gpuCNReady() bool { return gpuCNReadyOn.Load() }
+
+func gpuCNBatch() int { return int(gpuCNBatchN.Load()) }
+
+func (st *cudaState) ensureCNBuffers() error {
+	if st.cnScratch != 0 && st.cnStates != 0 {
+		return nil
+	}
+	batch := st.cnBatch
+	if batch <= 0 {
+		return errors.New("CryptoNight CUDA batch size is zero")
+	}
+	scratchBytes := uint64(batch) * 2 << 20
+	stateBytes := uint64(batch) * 25 * 8
+	var free, total C.ulonglong
+	if code := int(C.cuda_mem_info(&free, &total)); code != 0 {
+		return cudaErr("cuMemGetInfo", code)
+	}
+	if uint64(free) < scratchBytes+stateBytes+(64<<20) {
+		return fmt.Errorf("need %d MiB for CN scratchpads (batch %d), free %d MiB",
+			(scratchBytes+stateBytes)>>20, batch, uint64(free)>>20)
+	}
+	var scratch, states C.ulonglong
+	if code := int(C.cuda_mem_alloc(&scratch, C.ulonglong(scratchBytes))); code != 0 {
+		return cudaErr("cuMemAlloc cn scratch", code)
+	}
+	if code := int(C.cuda_mem_alloc(&states, C.ulonglong(stateBytes))); code != 0 {
+		C.cuda_mem_free(scratch)
+		return cudaErr("cuMemAlloc cn states", code)
+	}
+	st.cnScratch = uint64(scratch)
+	st.cnStates = uint64(states)
+	st.cnHost = make([]byte, int(stateBytes))
+	loggo.Info("CUDA CryptoNight scratchpads ready: %d hashes, %d MiB", batch, scratchBytes>>20)
+	return nil
+}
+
+func (st *cudaState) cnHashBatch(blob []byte, algo string, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("cn blob length %d out of range", len(blob))
+	}
+	var fn unsafe.Pointer
+	switch algo {
+	case cnGPUAlgo:
+		fn = st.fnCNGPU
+	case cnCCXAlgo:
+		fn = st.fnCNCCX
+	default:
+		return fmt.Errorf("no CUDA kernel for %s", algo)
+	}
+	if fn == nil {
+		return fmt.Errorf("CUDA kernel for %s not loaded", algo)
+	}
+	if count <= 0 || count > st.cnBatch {
+		return fmt.Errorf("cn batch %d out of range (max %d)", count, st.cnBatch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("cn output buffer %d < %d", len(out), count*32)
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD cn blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("cn nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	const block = 64
+	grid := (count + block - 1) / block
+	if code := int(C.cuda_launch_cn(fn, C.uint(grid), C.uint(block),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.ulonglong(st.cnTablesPtr), C.ulonglong(st.cnScratch),
+		C.ulonglong(st.cnStates))); code != 0 {
+		return cudaErr("cuLaunchKernel "+algo, code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize "+algo, code)
+	}
+	stateBytes := count * 25 * 8
+	if cap(st.cnHost) < stateBytes {
+		st.cnHost = make([]byte, stateBytes)
+	} else {
+		st.cnHost = st.cnHost[:stateBytes]
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&st.cnHost[0]), C.ulonglong(st.cnStates), C.ulonglong(stateBytes))); code != 0 {
+		return cudaErr("cuMemcpyDtoH cn states", code)
+	}
+	var state [25]uint64
+	for i := 0; i < count; i++ {
+		raw := st.cnHost[i*200 : (i+1)*200]
+		for j := 0; j < 25; j++ {
+			state[j] = binary.LittleEndian.Uint64(raw[j*8:])
+		}
+		if algo == cnGPUAlgo {
+			// cn/gpu returns the first four state words directly.
+			for j := 0; j < 4; j++ {
+				binary.LittleEndian.PutUint64(out[i*32+j*8:], state[j])
+			}
+			continue
+		}
+		sum := cnFinalHash(&state)
+		copy(out[i*32:(i+1)*32], sum)
+	}
+	return nil
+}
+
+func gpuCNBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuCNReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.cnFailed {
+		return false
+	}
+	if err := st.ensureCNBuffers(); err != nil {
+		st.cnFailed = true
+		st.cnErr = err
+		gpuCNReadyOn.Store(false)
+		gpuCNBatchN.Store(0)
+		loggo.Warn("CUDA CryptoNight disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	if err := st.cnHashBatch(blob, algo, count, nonceOffset, out); err != nil {
+		st.cnFailed = true
+		st.cnErr = err
+		loggo.Warn("CUDA CryptoNight hash failed: %v (falling back to CPU)", err)
 		return false
 	}
 	return true

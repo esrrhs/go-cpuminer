@@ -35,7 +35,7 @@ func TestKawPowGPUVectors(t *testing.T) {
 		}
 
 		const batch = 16
-		hashes, mixes, ok := h.SumMixBatch(blob, kawpowAlgo, uint64(v.height), nil, batch)
+		hashes, mixes, ok := h.SumMixBatch(blob, kawpowAlgo, uint64(v.height), nil, batch, 32)
 		if !ok {
 			t.Fatalf("vector %d: batch failed", i)
 		}
@@ -70,7 +70,7 @@ func TestKawPowGPUBenchmark(t *testing.T) {
 	}
 
 	start := time.Now()
-	if _, _, ok := h.SumMixBatch(blob, kawpowAlgo, 0, nil, gpuBatchCount); !ok {
+	if _, _, ok := h.SumMixBatch(blob, kawpowAlgo, 0, nil, gpuBatchCount, 32); !ok {
 		t.Fatal("warmup batch failed")
 	}
 	t.Logf("epoch 0 DAG build plus first batch: %v", time.Since(start))
@@ -78,7 +78,7 @@ func TestKawPowGPUBenchmark(t *testing.T) {
 	batches := 0
 	start = time.Now()
 	for time.Since(start) < 3*time.Second {
-		if _, _, ok := h.SumMixBatch(blob, kawpowAlgo, 0, nil, gpuBatchCount); !ok {
+		if _, _, ok := h.SumMixBatch(blob, kawpowAlgo, 0, nil, gpuBatchCount, 32); !ok {
 			t.Fatalf("batch %d failed", batches)
 		}
 		batches++

@@ -71,7 +71,7 @@ func (b *Benchmark) Run() {
 			batch := hash.GPUBatchSize(name)
 			for !b.exit.Load() {
 				if batch > 0 {
-					if _, _, ok := cy.SumMixBatch(input, name, 0, hash.TestKey, batch); ok {
+					if _, _, ok := cy.SumMixBatch(input, name, 0, hash.TestKey, batch, hash.GPUNonceOffset(name)); ok {
 						n += batch
 					} else {
 						cy.Sum(input, name, 0, hash.TestKey)

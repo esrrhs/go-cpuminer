@@ -52,7 +52,7 @@ func (w *Worker) start() {
 			if batch := hash.GPUBatchSize(algo); batch > 0 && job.size >= 40 {
 				n0 := wj.nonce0()
 				n1 := wj.nonce1()
-				hashes, mixes, ok := cy.SumMixBatch(wj.blob()[:job.size], algo, job.height, job.seed, batch)
+				hashes, mixes, ok := cy.SumMixBatch(wj.blob()[:job.size], algo, job.height, job.seed, batch, job.nonceOffset())
 				if ok {
 					for i := 0; i < batch; i++ {
 						if !w.nextRound(wj) {
@@ -63,8 +63,12 @@ func (w *Worker) start() {
 						}
 						sum := hashes[i*32 : (i+1)*32]
 						if binary.LittleEndian.Uint64(sum[24:]) < job.target {
+							var mix []byte
+							if mixes != nil {
+								mix = mixes[i*32 : (i+1)*32]
+							}
 							nonce := uint64(n0+uint32(i)) | uint64(n1)<<32
-							w.submit(job, nonce, mixes[i*32:(i+1)*32], sum)
+							w.submit(job, nonce, mix, sum)
 						}
 						atomic.AddUint32(&w.stat.hash, 1)
 					}

@@ -120,6 +120,11 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return h.sumRandomX(blob, algo, seed)
 	}
 	if algo == cnGPUAlgo {
+		if GPUAvailable() {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return h.cnExtState(cnGPUMem).sumGPU(blob)
 	}
 	if algo == astrobwtAlgo {
@@ -130,7 +135,7 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 	}
 	if algo == kawpowAlgo {
 		if GPUAvailable() {
-			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1); ok {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, 32); ok {
 				return out
 			}
 		}
@@ -146,6 +151,11 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return argon2Sum(algo, blob)
 	}
 	if v, ok := cnExtVariants[algo]; ok {
+		if algo == cnCCXAlgo && GPUAvailable() {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return h.cnExtState(v.memBytes).sum(v, blob)
 	}
 	if h.cn == nil || !Supported(algo) {
@@ -159,7 +169,7 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 func (h *Hasher) SumMix(blob []byte, algo string, height uint64, seed []byte) ([]byte, []byte) {
 	if algo == kawpowAlgo {
 		if GPUAvailable() {
-			if out, mix, ok := h.SumMixBatch(blob, algo, height, seed, 1); ok {
+			if out, mix, ok := h.SumMixBatch(blob, algo, height, seed, 1, 32); ok {
 				return out, mix
 			}
 		}
