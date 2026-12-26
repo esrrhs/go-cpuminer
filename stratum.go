@@ -334,6 +334,9 @@ func (s *Stratum) parseJob(job *JobReplyData) bool {
 
 	s.jobs <- j
 	atomic.AddUint32(&s.stat.job, 1)
+	if s.hooks != nil && s.hooks.onJob != nil {
+		s.hooks.onJob()
+	}
 
 	loggo.Info("Stratum parseJob ok id=%v algo=%v height=%v target=%v diff=%v", j.id, j.algorithm.name(), j.height, j.target, j.diff)
 

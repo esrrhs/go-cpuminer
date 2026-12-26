@@ -20,6 +20,7 @@ CPU miner written in pure Go.
 - Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
 - Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, `verushash`, the yescrypt variants and the yespower family; Verus pools (`-protocol verus`) use the same calls with the extra sapling root and solution header fields
 - RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
+- Optional CUDA backend for `kawpow/rvn` behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go
 - Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
 ## Build
@@ -27,6 +28,14 @@ CPU miner written in pure Go.
 ```
 go build
 ```
+
+Optional CUDA build (KawPow only):
+
+```
+go build -tags cuda
+```
+
+The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernel is compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. The default build and the release matrix stay pure Go and do not enable CUDA.
 
 Cross-compile all platforms and zip artifacts:
 
@@ -49,6 +58,8 @@ Cross-compile all platforms and zip artifacts:
 | `-tls` | `false` | connect with TLS; `stratum+ssl://` also enables TLS |
 | `-tls-skip-verify` | `false` | skip TLS certificate verification; needed for self-signed pools such as HashVault `:443` |
 | `-rx-light` | `false` | RandomX light mode: no dataset, much slower |
+| `-gpu` | `false` (`true` in a `cuda` build) | enable CUDA GPU hashing for supported algorithms |
+| `-gpu-device` | `0` | CUDA device index |
 | `-nolog` | `0` | `>0` disables log file |
 | `-noprint` | `0` | `>0` disables stdout |
 | `-loglevel` | `info` | log level |
@@ -76,6 +87,8 @@ Only the keys present in the file are applied, and a flag given on the command l
 ```
 
 A pool is abandoned after three consecutive failures, where a failure is a failed dial/login or a rejected share; an accepted share resets the streak, so a pool that rejects everything is dropped even though the socket stays open. Retries back off exponentially from 1s to 60s, and the delay drops back to 1s once a connection has stayed up for 30s, so a pool restart does not leave the miner waiting a minute. The log says which case happened: `pool closed the connection` means the remote end hung up, `network error: ...` means the dial or the socket failed.
+
+A pool that keeps the socket open but sends no job or target update for 120 seconds is dropped by a watchdog and redialled through the same loop, so the workers do not keep hashing a stale job when a pool hangs. Three such drops in a row count as failures and move on to the next server.
 
 ### Monero (RandomX)
 
@@ -107,7 +120,9 @@ HashVault on `:443` uses a self-signed certificate:
 ./go-cpuminer -server rvn.2miners.com:6060 -user <your-ravencoin-wallet> -pass x -algo kawpow/rvn -protocol bitcoin
 ```
 
-KawPow exists here to validate the algorithm, not to mine on a CPU: one thread produces roughly 70 H/s, against GPU rigs several orders of magnitude faster. A KawPow pool job carries a 32-byte header hash and a block height, so the miner hashes `header_hash || nonce` (8-byte nonce) and submits `[user, job_id, nonce, mix_hash]`. Only the top 64 bits of the hash are compared against the share target.
+KawPow exists here to validate the algorithm on a CPU: one thread produces roughly 70 H/s, against GPU rigs several orders of magnitude faster. A KawPow pool job carries a 32-byte header hash and a block height, so the miner hashes `header_hash || nonce` (8-byte nonce) and submits `[user, job_id, nonce, mix_hash]`. Only the top 64 bits of the hash are compared against the share target.
+
+With `-tags cuda`, `kawpow/rvn` runs on an NVIDIA GPU by default (`-gpu=false` disables it, `-gpu-device` picks the card). The GPU builds the epoch DAG in VRAM: current mainnet epochs need about 6 GiB, and if the GPU cannot fit the DAG (or no CUDA device is available) the miner logs the reason once and keeps hashing on the CPU. Measured on a GTX 1070 (8 GB, compute 6.1, epoch 0, batch of 8192 nonces, desktop GPU busy with other programs): about 0.83 MH/s. Workers share one GPU and batches run one at a time, so `-thread 1` is usually fastest. Other algorithms, including `cn/gpu` and `cn/ccx`, still run on the CPU.
 
 ### Fennec (yescryptr16)
 
@@ -137,9 +152,9 @@ The hashed header is 140 bytes plus the pool's trailing payload:
 version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
 ```
 
-All hashes and the numeric fields already arrive in header byte order, and the 32-byte nonce is `extranonce1` (4 bytes, from subscribe) followed by `extranonce2` (28 bytes, swept by the miner), so the job's counter sits at offset 112 and a job covers 2^32 hashes. Shares are compared against the target as a little-endian 256-bit number, which is why the miner only weighs the top 64 bits of the digest. Unlike CryptoNote pools there is no blob with a variable nonce offset, and unlike plain Bitcoin Stratum the difficulty factor is 1. `-type benchmark -algo verushash` reports roughly 2300 H/s per thread here, so this is a correctness-first implementation rather than a competitive one.
+All hashes and the numeric fields already arrive in header byte order, and the 32-byte nonce is `extranonce1` (4 bytes, from subscribe) followed by `extranonce2` (28 bytes, swept by the miner), so the job's counter sits at offset 112 and a job covers 2^32 hashes. Shares are compared against the target as a little-endian 256-bit number, which is why the miner only weighs the top 64 bits of the digest. Unlike CryptoNote pools there is no blob with a variable nonce offset, and unlike plain Bitcoin Stratum the difficulty factor is 1. `-type benchmark -algo verushash` reports roughly 6000 H/s per thread here, so this is a correctness-first implementation rather than a competitive one.
 
-Caveat: the daemon serialises `nSolution` with a compact-size length prefix before hashing, while the pool software the live pool is based on hashes header and payload back to back. This miner follows the pool, since the pool is what accepts or rejects shares; mining directly against a Verus daemon would need the prefixed form.
+Caveat: block hashing was checked against Verus mainnet block 2000000 (from explorer.verus.io `/api/rawblock`). Hashing the 140-byte header followed by `nSolution` as a CompactSize-prefixed vector (`fd 40 05` + 1344 bytes) reproduces the block hash and meets its target, while the back-to-back form does not (see `hash/verus_realblock_test.go`). Current mainnet solutions carry descriptor version 9, which makes the daemon select VerusHash V2_3; this package implements V2_2, which matches that block and the pool-era solutions. The pool path still hashes the header plus the pool's trailing `extra` back to back, and pool.verus.io's `extra` is currently 281 bytes with descriptor version 9; share acceptance on the live pool has not been observed yet, so treat pool mining of `verushash` as unverified.
 
 ### Solo mining (Monero daemon)
 
@@ -150,6 +165,8 @@ Caveat: the daemon serialises `nSolution` with a compact-size length prefix befo
 In solo mode there is no pool: `-server` is the daemon's JSON-RPC endpoint, and the miner calls `get_block_template` with the wallet from `-user`, so the coinbase pays that wallet directly. Every 30 seconds, and whenever the daemon returns a different block template, the miner refreshes the job and restarts the nonce search; a solved block is sent back with `submit_block` instead of a share. The nonce lives at offset 39 of the 76-byte hashing blob (major/minor, 5-byte timestamp varint, 32-byte prev hash, 4-byte nonce, 32-byte merkle root), the same offset the template blob uses when the found nonce is written back.
 
 Monero mainnet difficulty is around 3x10^11, so a CPU miner will not find a block; use this against a test chain or a daemon you control. A daemon behind HTTP basic auth works by putting the credentials in `-server`, for example `http://user:pass@127.0.0.1:18081`; keep the RPC port on localhost or behind a proxy.
+
+Solo mode also takes several daemons (`-server a,b` or the flag repeated). The first reachable node is used; a failed RPC call rotates to the next node and retries, and the node that answered stays selected.
 
 ### NiceHash
 
@@ -309,7 +326,9 @@ Measured on 2026-12-20 on the same i7-6700K, one process per algorithm, one warm
 
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
-| `kawpow/rvn` | 48.4 | Ravencoin; correctness only, GPU algorithm |
+| `kawpow/rvn` | 48.4 | Ravencoin; CPU fallback, GPU algorithm |
+
+With `-tags cuda`, `kawpow/rvn` hashes on an NVIDIA GPU instead (about 0.83 MH/s on a GTX 1070 under desktop load in epoch 0); see the Ravencoin section for requirements.
 
 `verushash` went from about 2730 H/s to over 6000 H/s once Haraka's AES round used T-tables. The memory-hard yescrypt/yespower variants are limited by scalar throughput: `pwxform` accounts for more than 70% of their time, so closing that gap needs SIMD.
 

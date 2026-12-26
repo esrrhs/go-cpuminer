@@ -18,6 +18,7 @@
 - Kryptokrona 的共识算法是 CryptoNight Lite v1，用 `-algo cn-lite/1` 即可
 - 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS；另实现 Bitcoin Stratum（`-protocol bitcoin`）的订阅/授权/任务/提交，支持 `gr`、`kawpow/rvn`、yescrypt 系列与 yespower 系列；Verus 池走 `-protocol verus`，任务比普通 Bitcoin Stratum 多出 sapling root 与 solution 两个头部字段
 - RandomX 默认使用 256 MiB cache 和约 2 GiB dataset；`-rx-light` 跳过 dataset，速度会明显变慢
+- 可选的 CUDA 后端，用 `cuda` 构建标签隔离（cgo + NVIDIA 驱动；内核在运行时用 NVRTC 编译，找不到 NVRTC 时回退到内嵌的 compute_61 PTX），只覆盖 `kawpow/rvn`；默认构建仍是纯 Go
 - 矿池下发尚未实现的算法时直接拒绝任务，不会用错误哈希去提交
 
 ## 编译
@@ -25,6 +26,14 @@
 ```
 go build
 ```
+
+可选的 CUDA 构建（仅 KawPow）：
+
+```
+go build -tags cuda
+```
+
+CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
 
 交叉编译各平台并打包：
 
@@ -47,6 +56,8 @@ go build
 | `-tls` | `false` | 使用 TLS 连接；`stratum+ssl://` 也会启用 TLS |
 | `-tls-skip-verify` | `false` | 跳过 TLS 证书校验；HashVault `:443` 这类自签证书矿池需要打开 |
 | `-rx-light` | `false` | RandomX light 模式：不建 dataset，速度明显变慢 |
+| `-gpu` | `false`（`cuda` 构建默认 `true`） | 对支持的算法启用 CUDA GPU 计算 |
+| `-gpu-device` | `0` | CUDA 设备序号 |
 | `-nolog` | `0` | `>0` 时不写日志文件 |
 | `-noprint` | `0` | `>0` 时不输出到 stdout |
 | `-loglevel` | `info` | 日志级别 |
@@ -74,6 +85,8 @@ go build
 ```
 
 连续失败三次就放弃当前矿池。失败包括连接/登录失败和份额被拒绝；中间只要有一个份额被接受就重新计数，因此“连接还在但全部拒绝”的矿池同样会被换掉。重试间隔按指数退避，从 1s 起、上限 60s；连接稳定保持 30s 后退避回到 1s，避免矿池重启后要等一分钟才连上。日志会区分两种情况：`pool closed the connection` 表示对端主动断开，`network error: ...` 表示拨号或套接字出错。
+
+如果矿池保持连接但 120 秒内没有下发 job 或 target 更新，看门狗会主动断开并按同一套流程重连，避免矿池挂死时 worker 一直算陈旧任务。连续三次这样的断开同样计为失败，会切换到下一个矿池。
 
 ### Monero（RandomX）
 
@@ -105,7 +118,9 @@ HashVault 的 `:443` 使用自签证书：
 ./go-cpuminer -server rvn.2miners.com:6060 -user <你的 Ravencoin 钱包地址> -pass x -algo kawpow/rvn -protocol bitcoin
 ```
 
-KawPow 在这里的作用是验证算法，不是用 CPU 挖矿：单线程大约 70 H/s，与 GPU 矿机差几个数量级。KawPow 任务带 32 字节 header hash 和区块高度，矿工对 `header_hash || nonce`（8 字节 nonce）做哈希，提交字段是 `[user, job_id, nonce, mix_hash]`；难度只比较哈希高 64 位。
+KawPow 在 CPU 上的作用是验证算法：单线程大约 70 H/s，与 GPU 矿机差几个数量级。KawPow 任务带 32 字节 header hash 和区块高度，矿工对 `header_hash || nonce`（8 字节 nonce）做哈希，提交字段是 `[user, job_id, nonce, mix_hash]`；难度只比较哈希高 64 位。
+
+用 `-tags cuda` 构建后，`kawpow/rvn` 默认走 NVIDIA GPU（`-gpu=false` 关闭，`-gpu-device` 选择显卡）。GPU 会在显存里生成当前 epoch 的 DAG：当前主网 epoch 约需 6 GiB，显存不足或找不到 CUDA 设备时会记录一次原因并继续用 CPU 计算。GTX 1070（8 GB，compute 6.1，epoch 0，批大小 8192，桌面上同时有其他程序占用 GPU）实测约 0.83 MH/s。多个 worker 共享同一块 GPU，批处理串行执行，通常 `-thread 1` 最快。其余算法（包括 `cn/gpu`、`cn/ccx`）仍在 CPU 上运行。
 
 ### Fennec（yescryptr16）
 
@@ -135,9 +150,9 @@ mining.submit: [user, job_id, ntime, extranonce2, extra]
 version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
 ```
 
-所有哈希和数值字段都已按头部字节序给出，32 字节 nonce 由 subscribe 返回的 extranonce1（4 字节）与矿工自己的 extranonce2（28 字节）拼成，所以任务的计数器从偏移 112 开始，一个任务覆盖 2^32 个哈希。份额比较按小端 256 位整数，因此实现里只比较摘要的高 64 位。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1。`-type benchmark -algo verushash` 在本机单线程约 2300 H/s，所以这是以正确性为先的实现，不追求速度。
+所有哈希和数值字段都已按头部字节序给出，32 字节 nonce 由 subscribe 返回的 extranonce1（4 字节）与矿工自己的 extranonce2（28 字节）拼成，所以任务的计数器从偏移 112 开始，一个任务覆盖 2^32 个哈希。份额比较按小端 256 位整数，因此实现里只比较摘要的高 64 位。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1。`-type benchmark -algo verushash` 在本机单线程约 6000 H/s，所以这是以正确性为先的实现，不追求速度。
 
-注意：节点在哈希前会把 nSolution 按 compact-size 前缀序列化，而该矿池所用的池端软件是直接把头部与尾部拼接后哈希。本实现跟随矿池，因为接受或拒绝份额的是矿池；如果要直接对接 Verus 节点自带的 getblocktemplate，则需要带前缀的形式。
+注意：用 Verus 主网区块 2000000（explorer.verus.io `/api/rawblock`）核对过区块哈希：140 字节头部后接带 CompactSize 前缀的 `nSolution`（`fd 40 05` + 1344 字节）能精确复现区块哈希并通过 target，不带前缀的直接拼接则不能（见 `hash/verus_realblock_test.go`）。当前主网的 solution 描述符版本是 9，节点会因此选择 VerusHash V2_3；本包只实现了 V2_2，与该区块及矿池时代的 solution 一致。矿池路径仍然按“头部 + 矿池尾部 `extra`”直接拼接哈希，而 pool.verus.io 当前的 `extra` 是 281 字节、描述符版本 9；活池上的份额接受尚未观察到，因此 `verushash` 的矿池挖矿仍按未验证对待。
 
 ### solo 模式（直连门罗节点）
 
@@ -148,6 +163,8 @@ version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
 solo 模式没有矿池：`-server` 是节点的 JSON-RPC 地址，miner 用 `-user` 的钱包调用 `get_block_template`，coinbase 直接付给该钱包。每 30 秒以及节点返回的区块模板变化时都会刷新任务并重新开始 nonce 搜索；找到的区块用 `submit_block` 提交，而不是提交份额。哈希 blob 是 76 字节（major/minor、5 字节 varint 时间戳、32 字节前块哈希、4 字节 nonce、32 字节 merkle root），nonce 在偏移 39；写回找到的 nonce 时，模板 blob 用的也是同一偏移。
 
 门罗主网难度约 3x10^11，CPU 挖不到块，这个模式请配测试链或自己可控的节点使用。节点需要 HTTP basic auth 时，把凭据写在 `-server` 里即可，例如 `http://user:pass@127.0.0.1:18081`；RPC 端口请只监听本机或放在反向代理后面。
+
+solo 模式也支持多个节点（`-server a,b` 或重复写多次）：启动时选第一个可用的节点，某次 RPC 失败会切到下一个节点重试，成功的节点会保持为当前节点。
 
 ### NiceHash
 
@@ -307,7 +324,9 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 
 | 算法 | H/s | 说明 |
 | --- | ---: | --- |
-| `kawpow/rvn` | 48.4 | Ravencoin；仅用于验证正确性，属于 GPU 算法 |
+| `kawpow/rvn` | 48.4 | Ravencoin；CPU 回退路径，属于 GPU 算法 |
+
+用 `-tags cuda` 构建时，`kawpow/rvn` 改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0、桌面有并发 GPU 占用时约 0.83 MH/s）；要求见 Ravencoin 一节。
 
 `verushash` 在把 Haraka 的 AES 轮换成 T 表之后从约 2730 H/s 提升到 6000 H/s 以上；`yescryptr16` 这一类内存困难的算法受标量吞吐限制，`pwxform` 占了七成以上时间，再往上需要 SIMD。
 

@@ -45,7 +45,11 @@ type soloTemplate struct {
 // submit_block instead of a share. The daemon builds the coinbase and pays the
 // wallet passed with -user, so no pool is involved.
 type Solo struct {
-	url    string
+	// urls holds every configured daemon; urlIdx is the one currently used.
+	// A failed RPC rotates to the next node, so a single dead or lagging node
+	// does not stop solo mining.
+	urls   []string
+	urlIdx int
 	algo   *Algorithm
 	wallet string
 	jobs   chan *Job
@@ -60,16 +64,23 @@ type Solo struct {
 	exit atomic.Bool
 }
 
-func NewSolo(server string, alg *Algorithm, wallet string, jobs chan *Job, stat *Stat) (*Solo, error) {
+func NewSolo(servers []string, alg *Algorithm, wallet string, jobs chan *Job, stat *Stat) (*Solo, error) {
 	if wallet == "" {
 		return nil, errors.New("solo mode requires -user wallet address")
 	}
-	url, err := soloURL(server)
-	if err != nil {
-		return nil, err
+	if len(servers) == 0 {
+		return nil, errors.New("solo mode requires -server daemon address")
+	}
+	var urls []string
+	for _, server := range servers {
+		u, err := soloURL(server)
+		if err != nil {
+			return nil, err
+		}
+		urls = append(urls, u)
 	}
 	s := &Solo{
-		url:       url,
+		urls:      urls,
 		algo:      alg,
 		wallet:    wallet,
 		jobs:      jobs,
@@ -77,10 +88,12 @@ func NewSolo(server string, alg *Algorithm, wallet string, jobs chan *Job, stat 
 		client:    &http.Client{Timeout: 30 * time.Second},
 		templates: make(map[string]*soloTemplate),
 	}
+	// refresh rotates through the node list on failure, so the first reachable
+	// daemon wins and a dead one is skipped.
 	if err := s.refresh(); err != nil {
 		return nil, err
 	}
-	loggo.Info("Solo connected to %v", url)
+	loggo.Info("Solo connected to %v", s.currentURL())
 	return s, nil
 }
 
@@ -133,12 +146,54 @@ type soloSubmitResult struct {
 	Reason string `json:"reason"`
 }
 
+func (s *Solo) currentURL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.urls[s.urlIdx]
+}
+
+// rotate moves to the next daemon after url failed. Another goroutine may have
+// rotated already, in which case the current choice is kept.
+func (s *Solo) rotate(url string, cause error) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.urls) == 1 {
+		return s.urls[0]
+	}
+	if s.urls[s.urlIdx] == url {
+		s.urlIdx = (s.urlIdx + 1) % len(s.urls)
+	}
+	next := s.urls[s.urlIdx]
+	loggo.Warn("Solo node %v failed (%v), switching to %v", url, cause, next)
+	return next
+}
+
+// call posts one JSON-RPC request. With several daemons configured a failed
+// call is retried once per remaining node, and the working node stays selected
+// for the next call.
 func (s *Solo) call(method string, params interface{}, out interface{}) error {
 	body, err := json.Marshal(soloRPCReq{JSONRPC: "2.0", ID: "0", Method: method, Params: params})
 	if err != nil {
 		return err
 	}
-	resp, err := s.client.Post(s.url, "application/json", bytes.NewReader(body))
+	var lastErr error
+	for attempt := 0; attempt < len(s.urls); attempt++ {
+		url := s.currentURL()
+		err := s.post(url, body, method, out)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if len(s.urls) == 1 {
+			break
+		}
+		s.rotate(url, err)
+	}
+	return lastErr
+}
+
+func (s *Solo) post(url string, body []byte, method string, out interface{}) error {
+	resp, err := s.client.Post(url, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -147,6 +202,9 @@ func (s *Solo) call(method string, params interface{}, out interface{}) error {
 	if err != nil {
 		return err
 	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: http %d", method, resp.StatusCode)
+	}
 
 	var rsp soloRPCResp
 	if err := json.Unmarshal(raw, &rsp); err != nil {
@@ -154,9 +212,6 @@ func (s *Solo) call(method string, params interface{}, out interface{}) error {
 	}
 	if rsp.Error != nil {
 		return fmt.Errorf("%s: %s", method, rsp.Error.Message)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: http %d", method, resp.StatusCode)
 	}
 	if out != nil {
 		if err := json.Unmarshal(rsp.Result, out); err != nil {

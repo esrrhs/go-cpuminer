@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -103,7 +104,7 @@ func TestSoloJobAndSubmit(t *testing.T) {
 
 	jobs := make(chan *Job, 4)
 	stat := &Stat{}
-	s, err := NewSolo(srv.URL, NewAlgorithm("cn/0"), "wallet", jobs, stat)
+	s, err := NewSolo([]string{srv.URL}, NewAlgorithm("cn/0"), "wallet", jobs, stat)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestSoloTemplateRotation(t *testing.T) {
 	srv := startFakeDaemon(t, d)
 
 	jobs := make(chan *Job, 4)
-	s, err := NewSolo(srv.URL, NewAlgorithm("cn/0"), "wallet", jobs, statOf())
+	s, err := NewSolo([]string{srv.URL}, NewAlgorithm("cn/0"), "wallet", jobs, statOf())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +226,7 @@ func TestSoloBasicAuth(t *testing.T) {
 	defer srv.Close()
 
 	url := strings.Replace(srv.URL, "http://", "http://user:secret@", 1)
-	if _, err := NewSolo(url, NewAlgorithm("cn/0"), "wallet", make(chan *Job, 1), &Stat{}); err != nil {
+	if _, err := NewSolo([]string{url}, NewAlgorithm("cn/0"), "wallet", make(chan *Job, 1), &Stat{}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -235,6 +236,95 @@ func TestSoloBasicAuth(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no request reached the fake daemon")
+	}
+}
+
+// TestSoloSkipsDeadNodeAtStartup checks that a node returning HTTP 500 is
+// skipped and the next daemon in the list serves the template.
+func TestSoloSkipsDeadNodeAtStartup(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer bad.Close()
+
+	d := newFakeDaemon()
+	good := startFakeDaemon(t, d)
+
+	jobs := make(chan *Job, 4)
+	s, err := NewSolo([]string{bad.URL, good.URL}, NewAlgorithm("cn/0"), "wallet", jobs, statOf())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, jobs)
+	if job.height != d.height {
+		t.Fatalf("job height = %v, want %v", job.height, d.height)
+	}
+	if got, want := s.currentURL(), good.URL+"/json_rpc"; got != want {
+		t.Fatalf("current node = %v, want %v", got, want)
+	}
+}
+
+// TestSoloSwitchesNodeAfterFailure checks runtime failover: the node that
+// served the first template starts returning 500, the next refresh moves to the
+// second daemon and the block is submitted there.
+func TestSoloSwitchesNodeAfterFailure(t *testing.T) {
+	var failFirst int32
+	firstDaemon := newFakeDaemon()
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.LoadInt32(&failFirst) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"jsonrpc": "2.0",
+			"id":      "0",
+			"result": map[string]interface{}{
+				"blockhashing_blob":  firstDaemon.hashing,
+				"blocktemplate_blob": firstDaemon.block,
+				"difficulty":         firstDaemon.diff,
+				"height":             firstDaemon.height,
+				"seed_hash":          firstDaemon.seed,
+				"status":             "OK",
+			},
+		})
+	}))
+	defer first.Close()
+
+	secondDaemon := newFakeDaemon()
+	secondDaemon.height++
+	tmpl := make([]byte, 120)
+	tmpl[99] = 9
+	secondDaemon.block = hex.EncodeToString(tmpl)
+	second := startFakeDaemon(t, secondDaemon)
+
+	jobs := make(chan *Job, 4)
+	s, err := NewSolo([]string{first.URL, second.URL}, NewAlgorithm("cn/0"), "wallet", jobs, statOf())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, jobs)
+	if got, want := s.currentURL(), first.URL+"/json_rpc"; got != want {
+		t.Fatalf("current node = %v, want %v", got, want)
+	}
+
+	atomic.StoreInt32(&failFirst, 1)
+	if err := s.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, jobs)
+	if job.height != secondDaemon.height {
+		t.Fatalf("job height = %v, want %v", job.height, secondDaemon.height)
+	}
+	if got, want := s.currentURL(), second.URL+"/json_rpc"; got != want {
+		t.Fatalf("current node = %v, want %v", got, want)
+	}
+
+	s.submit(&JobResult{job: job, nonce: 0x55667788})
+	secondDaemon.mu.Lock()
+	submitted := len(secondDaemon.submitted)
+	secondDaemon.mu.Unlock()
+	if submitted != 1 {
+		t.Fatalf("second daemon got %d blocks, want 1", submitted)
 	}
 }
 
@@ -250,7 +340,7 @@ func TestSoloRejectsMissingTemplate(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := NewSolo(srv.URL, NewAlgorithm("cn/0"), "wallet", make(chan *Job, 1), &Stat{}); err == nil {
+	if _, err := NewSolo([]string{srv.URL}, NewAlgorithm("cn/0"), "wallet", make(chan *Job, 1), &Stat{}); err == nil {
 		t.Fatal("a daemon error should fail startup")
 	}
 }

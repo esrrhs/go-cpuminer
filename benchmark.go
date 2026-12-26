@@ -68,9 +68,19 @@ func (b *Benchmark) Run() {
 			cy.Sum(input, name, 0, hash.TestKey)
 			start := time.Now()
 			n := 0
+			batch := hash.GPUBatchSize(name)
 			for !b.exit.Load() {
-				cy.Sum(input, name, 0, hash.TestKey)
-				n++
+				if batch > 0 {
+					if _, _, ok := cy.SumMixBatch(input, name, 0, hash.TestKey, batch); ok {
+						n += batch
+					} else {
+						cy.Sum(input, name, 0, hash.TestKey)
+						n++
+					}
+				} else {
+					cy.Sum(input, name, 0, hash.TestKey)
+					n++
+				}
 				if time.Since(start) >= 8*time.Second {
 					break
 				}

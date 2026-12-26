@@ -1,0 +1,952 @@
+//go:build cuda && cgo && (windows || linux)
+
+package hash
+
+/*
+#cgo linux LDFLAGS: -ldl
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+static void *cu_dlopen(const char *name) {
+	return (void *)LoadLibraryExA(name, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+static void *cu_dlsym(void *h, const char *name) {
+	return (void *)GetProcAddress((HMODULE)h, name);
+}
+static void cu_dlclose(void *h) {
+	if (h) {
+		FreeLibrary((HMODULE)h);
+	}
+}
+#else
+#include <dlfcn.h>
+static void *cu_dlopen(const char *name) {
+	return dlopen(name, RTLD_NOW | RTLD_LOCAL);
+}
+static void *cu_dlsym(void *h, const char *name) {
+	return dlsym(h, name);
+}
+static void cu_dlclose(void *h) {
+	if (h) {
+		dlclose(h);
+	}
+}
+#endif
+
+#define u32 unsigned int
+#define u64 unsigned long long
+
+typedef int (*fn_cuInit)(unsigned int);
+typedef int (*fn_cuDeviceGetCount)(int *);
+typedef int (*fn_cuDeviceGet)(int *, int);
+typedef int (*fn_cuDeviceGetName)(char *, int, int);
+typedef int (*fn_cuDeviceGetAttribute)(int *, int, int);
+typedef int (*fn_cuCtxCreate)(void **, unsigned int, int);
+typedef int (*fn_cuCtxDestroy)(void *);
+typedef int (*fn_cuCtxSetCurrent)(void *);
+typedef int (*fn_cuCtxSynchronize)(void);
+typedef int (*fn_cuMemAlloc)(u64 *, u64);
+typedef int (*fn_cuMemFree)(u64);
+typedef int (*fn_cuMemcpyHtoD)(u64, const void *, u64);
+typedef int (*fn_cuMemcpyDtoH)(void *, u64, u64);
+typedef int (*fn_cuMemGetInfo)(u64 *, u64 *);
+typedef int (*fn_cuModuleLoadDataEx)(void **, const void *, unsigned int, void **, void **);
+typedef int (*fn_cuModuleGetFunction)(void **, void *, const char *);
+typedef int (*fn_cuModuleGetGlobal)(u64 *, u64 *, void *, const char *);
+typedef int (*fn_cuLaunchKernel)(void *, unsigned int, unsigned int, unsigned int,
+                                 unsigned int, unsigned int, unsigned int,
+                                 unsigned int, void *, void **, void **);
+typedef int (*fn_cuGetErrorString)(int, const char **);
+typedef int (*fn_cuOccupancyMaxActiveBlocksPerMultiprocessor)(int *, void *, int, u64);
+
+typedef struct {
+	void *lib;
+	fn_cuInit cuInit;
+	fn_cuDeviceGetCount cuDeviceGetCount;
+	fn_cuDeviceGet cuDeviceGet;
+	fn_cuDeviceGetName cuDeviceGetName;
+	fn_cuDeviceGetAttribute cuDeviceGetAttribute;
+	fn_cuCtxCreate cuCtxCreate;
+	fn_cuCtxDestroy cuCtxDestroy;
+	fn_cuCtxSetCurrent cuCtxSetCurrent;
+	fn_cuCtxSynchronize cuCtxSynchronize;
+	fn_cuMemAlloc cuMemAlloc;
+	fn_cuMemFree cuMemFree;
+	fn_cuMemcpyHtoD cuMemcpyHtoD;
+	fn_cuMemcpyDtoH cuMemcpyDtoH;
+	fn_cuMemGetInfo cuMemGetInfo;
+	fn_cuModuleLoadDataEx cuModuleLoadDataEx;
+	fn_cuModuleGetFunction cuModuleGetFunction;
+	fn_cuModuleGetGlobal cuModuleGetGlobal;
+	fn_cuLaunchKernel cuLaunchKernel;
+	fn_cuGetErrorString cuGetErrorString;
+	fn_cuOccupancyMaxActiveBlocksPerMultiprocessor cuOccupancyMaxActiveBlocksPerMultiprocessor;
+} cuda_api;
+
+static cuda_api g_cu;
+static void *g_cu_ctx = NULL;
+
+static void *cu_sym(void *lib, const char *primary, const char *fallback) {
+	void *p = cu_dlsym(lib, primary);
+	if (!p && fallback) {
+		p = cu_dlsym(lib, fallback);
+	}
+	return p;
+}
+
+int cuda_api_init(void) {
+	if (g_cu.lib) {
+		return 0;
+	}
+	void *lib = NULL;
+#ifdef _WIN32
+	lib = cu_dlopen("nvcuda.dll");
+#else
+	lib = cu_dlopen("libcuda.so.1");
+	if (!lib) {
+		lib = cu_dlopen("libcuda.so");
+	}
+#endif
+	if (!lib) {
+		return -1000;
+	}
+	cuda_api api;
+	memset(&api, 0, sizeof(api));
+	api.cuInit = (fn_cuInit)cu_sym(lib, "cuInit", NULL);
+	api.cuDeviceGetCount = (fn_cuDeviceGetCount)cu_sym(lib, "cuDeviceGetCount", NULL);
+	api.cuDeviceGet = (fn_cuDeviceGet)cu_sym(lib, "cuDeviceGet", NULL);
+	api.cuDeviceGetName = (fn_cuDeviceGetName)cu_sym(lib, "cuDeviceGetName", NULL);
+	api.cuDeviceGetAttribute = (fn_cuDeviceGetAttribute)cu_sym(lib, "cuDeviceGetAttribute", NULL);
+	api.cuCtxCreate = (fn_cuCtxCreate)cu_sym(lib, "cuCtxCreate_v2", "cuCtxCreate");
+	api.cuCtxDestroy = (fn_cuCtxDestroy)cu_sym(lib, "cuCtxDestroy_v2", "cuCtxDestroy");
+	api.cuCtxSetCurrent = (fn_cuCtxSetCurrent)cu_sym(lib, "cuCtxSetCurrent", NULL);
+	api.cuCtxSynchronize = (fn_cuCtxSynchronize)cu_sym(lib, "cuCtxSynchronize", NULL);
+	api.cuMemAlloc = (fn_cuMemAlloc)cu_sym(lib, "cuMemAlloc_v2", "cuMemAlloc");
+	api.cuMemFree = (fn_cuMemFree)cu_sym(lib, "cuMemFree_v2", "cuMemFree");
+	api.cuMemcpyHtoD = (fn_cuMemcpyHtoD)cu_sym(lib, "cuMemcpyHtoD_v2", "cuMemcpyHtoD");
+	api.cuMemcpyDtoH = (fn_cuMemcpyDtoH)cu_sym(lib, "cuMemcpyDtoH_v2", "cuMemcpyDtoH");
+	api.cuMemGetInfo = (fn_cuMemGetInfo)cu_sym(lib, "cuMemGetInfo_v2", "cuMemGetInfo");
+	api.cuModuleLoadDataEx = (fn_cuModuleLoadDataEx)cu_sym(lib, "cuModuleLoadDataEx", NULL);
+	api.cuModuleGetFunction = (fn_cuModuleGetFunction)cu_sym(lib, "cuModuleGetFunction", NULL);
+	api.cuModuleGetGlobal = (fn_cuModuleGetGlobal)cu_sym(lib, "cuModuleGetGlobal_v2", "cuModuleGetGlobal");
+	api.cuLaunchKernel = (fn_cuLaunchKernel)cu_sym(lib, "cuLaunchKernel", NULL);
+	api.cuGetErrorString = (fn_cuGetErrorString)cu_sym(lib, "cuGetErrorString", NULL);
+	api.cuOccupancyMaxActiveBlocksPerMultiprocessor = (fn_cuOccupancyMaxActiveBlocksPerMultiprocessor)cu_sym(lib, "cuOccupancyMaxActiveBlocksPerMultiprocessor", NULL);
+	if (!api.cuInit || !api.cuDeviceGetCount || !api.cuDeviceGet || !api.cuDeviceGetName ||
+	    !api.cuDeviceGetAttribute || !api.cuCtxCreate || !api.cuCtxDestroy ||
+	    !api.cuCtxSetCurrent || !api.cuCtxSynchronize || !api.cuMemAlloc ||
+	    !api.cuMemFree || !api.cuMemcpyHtoD || !api.cuMemcpyDtoH ||
+	    !api.cuMemGetInfo || !api.cuModuleLoadDataEx || !api.cuModuleGetFunction ||
+	    !api.cuModuleGetGlobal || !api.cuLaunchKernel || !api.cuGetErrorString) {
+		cu_dlclose(lib);
+		return -1001;
+	}
+	api.lib = lib;
+	g_cu = api;
+	return 0;
+}
+
+static void cuda_ctx_set(void) {
+	if (g_cu.cuCtxSetCurrent && g_cu_ctx) {
+		g_cu.cuCtxSetCurrent(g_cu_ctx);
+	}
+}
+
+int cuda_device_count(int *out) {
+	int r = g_cu.cuInit(0);
+	if (r != 0) {
+		return r;
+	}
+	return g_cu.cuDeviceGetCount(out);
+}
+
+int cuda_device_info(int dev, char *name, int nameCap, int *major, int *minor, u64 *totalMem) {
+	int d = 0;
+	int r = g_cu.cuDeviceGet(&d, dev);
+	if (r != 0) {
+		return r;
+	}
+	r = g_cu.cuDeviceGetName(name, nameCap, d);
+	if (r != 0) {
+		return r;
+	}
+	r = g_cu.cuDeviceGetAttribute(major, 75, d);
+	if (r != 0) {
+		return r;
+	}
+	r = g_cu.cuDeviceGetAttribute(minor, 76, d);
+	if (r != 0) {
+		return r;
+	}
+	*totalMem = 0;
+	return 0;
+}
+
+int cuda_context_create(int dev, void **ctx) {
+	int d = 0;
+	int r = g_cu.cuDeviceGet(&d, dev);
+	if (r != 0) {
+		return r;
+	}
+	r = g_cu.cuCtxCreate(ctx, 0, d);
+	if (r != 0) {
+		return r;
+	}
+	g_cu_ctx = *ctx;
+	return 0;
+}
+
+void cuda_context_destroy(void *ctx) {
+	if (!ctx) {
+		return;
+	}
+	if (g_cu_ctx == ctx) {
+		g_cu.cuCtxSetCurrent(NULL);
+		g_cu_ctx = NULL;
+	}
+	g_cu.cuCtxDestroy(ctx);
+}
+
+int cuda_mem_alloc(u64 *ptr, u64 bytes) {
+	cuda_ctx_set();
+	return g_cu.cuMemAlloc(ptr, bytes);
+}
+
+int cuda_mem_free(u64 ptr) {
+	if (!ptr) {
+		return 0;
+	}
+	cuda_ctx_set();
+	return g_cu.cuMemFree(ptr);
+}
+
+int cuda_memcpy_htod(u64 dst, const void *src, u64 bytes) {
+	cuda_ctx_set();
+	return g_cu.cuMemcpyHtoD(dst, src, bytes);
+}
+
+int cuda_memcpy_dtoh(void *dst, u64 src, u64 bytes) {
+	cuda_ctx_set();
+	return g_cu.cuMemcpyDtoH(dst, src, bytes);
+}
+
+int cuda_mem_info(u64 *freeBytes, u64 *totalBytes) {
+	cuda_ctx_set();
+	return g_cu.cuMemGetInfo(freeBytes, totalBytes);
+}
+
+int cuda_module_load(const void *data, void **module) {
+	cuda_ctx_set();
+	return g_cu.cuModuleLoadDataEx(module, data, 0, NULL, NULL);
+}
+
+int cuda_module_function(void *module, const char *name, void **fn) {
+	return g_cu.cuModuleGetFunction(fn, module, name);
+}
+
+int cuda_module_global(void *module, const char *name, u64 *ptr, u64 *bytes) {
+	return g_cu.cuModuleGetGlobal(ptr, bytes, module, name);
+}
+
+int cuda_launch_build_dag(void *fn, unsigned int grid, unsigned int block,
+                                 u64 cache, u64 dag, u32 numParents, u32 reciprocal,
+                                 u32 increment, u32 shift, u32 dagItems) {
+	cuda_ctx_set();
+	void *args[] = { &cache, &dag, &numParents, &reciprocal, &increment, &shift, &dagItems };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
+int cuda_launch_kawpow(void *fn, unsigned int grid, unsigned int block,
+                       u32 h0, u32 h1, u32 h2, u32 h3, u32 h4, u32 h5, u32 h6, u32 h7,
+                       u32 baseNonce0, u32 baseNonce1, u64 dag, u64 l1, u32 dagItems,
+                       u32 dagReciprocal, u32 dagIncrement, u32 dagShift,
+                       u64 out, u32 mixOffset) {
+	cuda_ctx_set();
+	void *args[] = { &h0, &h1, &h2, &h3, &h4, &h5, &h6, &h7, &baseNonce0, &baseNonce1,
+	                 &dag, &l1, &dagItems, &dagReciprocal, &dagIncrement, &dagShift,
+	                 &out, &mixOffset };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
+int cuda_ctx_sync(void) {
+	cuda_ctx_set();
+	return g_cu.cuCtxSynchronize();
+}
+
+const char *cuda_error_string(int code) {
+	const char *s = NULL;
+	if (g_cu.cuGetErrorString) {
+		g_cu.cuGetErrorString(code, &s);
+	}
+	return s ? s : "unknown CUDA error";
+}
+
+int cuda_device_attr(int dev, int attr, int *out) {
+	int d = 0;
+	int r = g_cu.cuDeviceGet(&d, dev);
+	if (r != 0) {
+		return r;
+	}
+	return g_cu.cuDeviceGetAttribute(out, attr, d);
+}
+
+int cuda_occupancy(void *fn, int blockSize, int *blocks) {
+	if (!g_cu.cuOccupancyMaxActiveBlocksPerMultiprocessor) {
+		*blocks = 0;
+		return 0;
+	}
+	return g_cu.cuOccupancyMaxActiveBlocksPerMultiprocessor(blocks, fn, blockSize, 0);
+}
+
+typedef int (*fn_nvrtcCreateProgram)(void **, const char *, const char *, int, const char **, const char **);
+typedef int (*fn_nvrtcCompileProgram)(void *, int, const char **);
+typedef int (*fn_nvrtcGetProgramLogSize)(void *, size_t *);
+typedef int (*fn_nvrtcGetProgramLog)(void *, char *);
+typedef int (*fn_nvrtcGetPTXSize)(void *, size_t *);
+typedef int (*fn_nvrtcGetPTX)(void *, char *);
+typedef int (*fn_nvrtcDestroyProgram)(void **);
+
+int cuda_nvrtc_compile(const char *libPath, const char *src, const char *arch,
+                              char **outPtx, size_t *outLen, char *logBuf, size_t logCap) {
+	*outPtx = NULL;
+	*outLen = 0;
+	if (logBuf && logCap > 0) {
+		logBuf[0] = 0;
+	}
+	void *lib = cu_dlopen(libPath);
+	if (!lib) {
+		return -2000;
+	}
+	fn_nvrtcCreateProgram create = (fn_nvrtcCreateProgram)cu_dlsym(lib, "nvrtcCreateProgram");
+	fn_nvrtcCompileProgram compile = (fn_nvrtcCompileProgram)cu_dlsym(lib, "nvrtcCompileProgram");
+	fn_nvrtcGetProgramLogSize logSize = (fn_nvrtcGetProgramLogSize)cu_dlsym(lib, "nvrtcGetProgramLogSize");
+	fn_nvrtcGetProgramLog getLog = (fn_nvrtcGetProgramLog)cu_dlsym(lib, "nvrtcGetProgramLog");
+	fn_nvrtcGetPTXSize ptxSize = (fn_nvrtcGetPTXSize)cu_dlsym(lib, "nvrtcGetPTXSize");
+	fn_nvrtcGetPTX getPtx = (fn_nvrtcGetPTX)cu_dlsym(lib, "nvrtcGetPTX");
+	fn_nvrtcDestroyProgram destroy = (fn_nvrtcDestroyProgram)cu_dlsym(lib, "nvrtcDestroyProgram");
+	if (!create || !compile || !logSize || !getLog || !ptxSize || !getPtx || !destroy) {
+		cu_dlclose(lib);
+		return -2001;
+	}
+	void *prog = NULL;
+	int r = create(&prog, src, "kawpow_cuda.cu", 0, NULL, NULL);
+	if (r != 0) {
+		cu_dlclose(lib);
+		return r;
+	}
+	char opt[64];
+	snprintf(opt, sizeof(opt), "--gpu-architecture=compute_%s", arch);
+	const char *opts[1];
+	opts[0] = opt;
+	r = compile(prog, 1, opts);
+	size_t lsz = 0;
+	if (logSize(prog, &lsz) == 0 && lsz > 0) {
+		char *tmp = (char *)malloc(lsz + 1);
+		if (tmp) {
+			if (getLog(prog, tmp) == 0) {
+				tmp[lsz] = 0;
+				if (logBuf && logCap > 0) {
+					strncpy(logBuf, tmp, logCap - 1);
+					logBuf[logCap - 1] = 0;
+				}
+			}
+			free(tmp);
+		}
+	}
+	if (r == 0) {
+		size_t psz = 0;
+		r = ptxSize(prog, &psz);
+		if (r == 0 && psz > 0) {
+			char *buf = (char *)malloc(psz + 1);
+			if (!buf) {
+				r = -2002;
+			} else {
+				r = getPtx(prog, buf);
+				if (r == 0) {
+					buf[psz] = 0;
+					*outPtx = buf;
+					*outLen = psz;
+				} else {
+					free(buf);
+				}
+			}
+		} else if (r == 0) {
+			r = -2003;
+		}
+	}
+	destroy(&prog);
+	cu_dlclose(lib);
+	return r;
+}
+*/
+import "C"
+
+import (
+	_ "embed"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unsafe"
+
+	"github.com/esrrhs/gohome/loggo"
+)
+
+//go:embed kawpow_cuda.cu
+var kawpowSource []byte
+
+//go:embed kawpow_cuda.ptx
+var kawpowPTX []byte
+
+var (
+	gpuMu    sync.Mutex
+	gpuState *cudaState
+	gpuOn    atomic.Bool
+)
+
+type cudaState struct {
+	dev          int
+	name         string
+	major        int
+	minor        int
+	ctx          unsafe.Pointer
+	module       unsafe.Pointer
+	fnBuildDAG   unsafe.Pointer
+	fnHash       unsafe.Pointer
+	moduleSource string
+
+	epoch      uint32
+	hasEpoch   bool
+	cachePtr   uint64
+	cacheBytes uint64
+	l1Ptr      uint64
+	l1Bytes    uint64
+	dagPtr     uint64
+	dagBytes   uint64
+	dagItems   uint32
+	dagRecip   uint32
+	dagIncr    uint32
+	dagShift   uint32
+
+	failedEpoch uint32
+	hasFailed   bool
+	failedErr   error
+
+	outBufPtr uint64
+	outCap    int
+
+	progDevPtr uint64
+	progNumber uint32
+	hasProgram bool
+
+	smCount    int
+	occBlocks  int
+	freeMiB    uint64
+	totalMiB   uint64
+}
+
+// GPUAvailable reports whether the CUDA backend is enabled and ready.
+func GPUAvailable() bool { return gpuOn.Load() }
+
+// GPUDefault reports whether -gpu defaults to on. The cuda build turns the GPU
+// on automatically when a device is present; the default build stays on CPU.
+func GPUDefault() bool { return true }
+
+// SetGPU enables or disables the CUDA backend on the given device. Enabling it
+// loads the CUDA driver and compiles or loads the KawPow kernels; DAGs are
+// built lazily on the first job of each epoch.
+func SetGPU(enabled bool, device int) error {
+	if !enabled {
+		gpuOn.Store(false)
+		return nil
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	if gpuState != nil {
+		gpuOn.Store(true)
+		return nil
+	}
+	st, err := cudaInit(device)
+	if err != nil {
+		return err
+	}
+	gpuState = st
+	gpuOn.Store(true)
+	return nil
+}
+
+func cudaErr(op string, code int) error {
+	return fmt.Errorf("%s: CUDA error %d (%s)", op, code, C.GoString(C.cuda_error_string(C.int(code))))
+}
+
+func cudaInit(device int) (*cudaState, error) {
+	if code := int(C.cuda_api_init()); code != 0 {
+		return nil, fmt.Errorf("load CUDA driver library failed (code %d)", code)
+	}
+	var count C.int
+	if code := int(C.cuda_device_count(&count)); code != 0 {
+		return nil, cudaErr("cuInit", code)
+	}
+	if count <= 0 {
+		return nil, errors.New("no CUDA device found")
+	}
+	if device < 0 || device >= int(count) {
+		return nil, fmt.Errorf("CUDA device %d out of range (found %d devices)", device, count)
+	}
+	var major, minor C.int
+	var total C.ulonglong
+	nameBuf := make([]byte, 256)
+	if code := int(C.cuda_device_info(C.int(device), (*C.char)(unsafe.Pointer(&nameBuf[0])), C.int(len(nameBuf)), &major, &minor, &total)); code != 0 {
+		return nil, cudaErr("cuDeviceGet", code)
+	}
+	name := C.GoString((*C.char)(unsafe.Pointer(&nameBuf[0])))
+	var ctx unsafe.Pointer
+	if code := int(C.cuda_context_create(C.int(device), &ctx)); code != 0 {
+		return nil, cudaErr("cuCtxCreate", code)
+	}
+	st := &cudaState{
+		dev:   device,
+		name:  name,
+		major: int(major),
+		minor: int(minor),
+		ctx:   ctx,
+	}
+	if err := st.loadModule(); err != nil {
+		st.destroy()
+		return nil, err
+	}
+	if err := st.allocBuffers(); err != nil {
+		st.destroy()
+		return nil, err
+	}
+	var free, totalMem C.ulonglong
+	if code := int(C.cuda_mem_info(&free, &totalMem)); code != 0 {
+		st.destroy()
+		return nil, cudaErr("cuMemGetInfo", code)
+	}
+	st.freeMiB = uint64(free) >> 20
+	st.totalMiB = uint64(totalMem) >> 20
+	st.smCount = st.deviceAttr(16)
+	var blocks C.int
+	if code := int(C.cuda_occupancy(st.fnHash, 256, &blocks)); code == 0 {
+		st.occBlocks = int(blocks)
+	}
+	loggo.Info("CUDA GPU ready: %s", st.info())
+	return st, nil
+}
+
+func (st *cudaState) info() string {
+	return fmt.Sprintf("%s compute %d.%d, %d SMs, %d blocks/SM for kawpow_hash, %d MiB free of %d MiB, %s",
+		st.name, st.major, st.minor, st.smCount, st.occBlocks, st.freeMiB, st.totalMiB, st.moduleSource)
+}
+
+// GPUInfo describes the active GPU and kernel occupancy, or says the CUDA
+// backend is not built in.
+func GPUInfo() string {
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	if gpuState == nil {
+		return "CUDA GPU not initialized"
+	}
+	return gpuState.info()
+}
+
+func (st *cudaState) deviceAttr(attr int) int {
+	var v C.int
+	if code := int(C.cuda_device_attr(C.int(st.dev), C.int(attr), &v)); code != 0 {
+		return 0
+	}
+	return int(v)
+}
+
+func (st *cudaState) loadModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, kawpowSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = kawpowPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	st.module = module
+	st.moduleSource = source
+	nameBuild := C.CString("kawpow_build_dag")
+	var fnBuild unsafe.Pointer
+	code := int(C.cuda_module_function(module, nameBuild, &fnBuild))
+	C.free(unsafe.Pointer(nameBuild))
+	if code != 0 {
+		return fmt.Errorf("find kernel kawpow_build_dag: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	nameHash := C.CString("kawpow_hash")
+	var fnHash unsafe.Pointer
+	code = int(C.cuda_module_function(module, nameHash, &fnHash))
+	C.free(unsafe.Pointer(nameHash))
+	if code != 0 {
+		return fmt.Errorf("find kernel kawpow_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	nameProg := C.CString("KP_PROG")
+	var progDev, progSize C.ulonglong
+	code = int(C.cuda_module_global(module, nameProg, &progDev, &progSize))
+	C.free(unsafe.Pointer(nameProg))
+	if code != 0 {
+		return fmt.Errorf("find CUDA program symbol: %v", cudaErr("cuModuleGetGlobal", code))
+	}
+	if uint64(progSize) < uint64(kpProgWords*4) {
+		return fmt.Errorf("CUDA program symbol too small: %d < %d", uint64(progSize), kpProgWords*4)
+	}
+	st.fnBuildDAG = fnBuild
+	st.fnHash = fnHash
+	st.progDevPtr = uint64(progDev)
+	return nil
+}
+
+func (st *cudaState) allocBuffers() error {
+	padded := (gpuBatchCount + 15) &^ 15
+	// Hashes occupy the first padded*32 bytes, mixes the next padded*32, so
+	// one DtoH copy returns both.
+	outBytes := uint64(padded) * 64
+	var ptr C.ulonglong
+	if code := int(C.cuda_mem_alloc(&ptr, C.ulonglong(outBytes))); code != 0 {
+		return cudaErr("cuMemAlloc out", code)
+	}
+	st.outBufPtr = uint64(ptr)
+	st.hasProgram = false
+	st.outCap = padded
+	return nil
+}
+
+func (st *cudaState) freeBuffers() {
+	if st.outBufPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.outBufPtr))
+		st.outBufPtr = 0
+	}
+	st.hasProgram = false
+	st.outCap = 0
+}
+
+func (st *cudaState) freeEpoch() {
+	if st.cachePtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cachePtr))
+		st.cachePtr = 0
+	}
+	if st.l1Ptr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.l1Ptr))
+		st.l1Ptr = 0
+	}
+	if st.dagPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.dagPtr))
+		st.dagPtr = 0
+	}
+	st.cacheBytes = 0
+	st.l1Bytes = 0
+	st.dagBytes = 0
+	st.dagItems = 0
+	st.hasEpoch = false
+}
+
+func (st *cudaState) destroy() {
+	st.freeEpoch()
+	st.freeBuffers()
+	if st.ctx != nil {
+		C.cuda_context_destroy(st.ctx)
+		st.ctx = nil
+	}
+}
+
+func (st *cudaState) ensureEpoch(epoch uint32) error {
+	if st.hasEpoch && st.epoch == epoch {
+		return nil
+	}
+	if st.hasFailed && st.failedEpoch == epoch {
+		return st.failedErr
+	}
+	st.freeEpoch()
+	if err := st.buildEpoch(epoch); err != nil {
+		st.hasFailed = true
+		st.failedEpoch = epoch
+		st.failedErr = err
+		loggo.Warn("CUDA KawPow disabled for epoch %d: %v (falling back to CPU)", epoch, err)
+		return err
+	}
+	return nil
+}
+
+func (st *cudaState) buildEpoch(epoch uint32) error {
+	start := time.Now()
+	cacheBytes := kpCacheSize(epoch)
+	dagItems := uint32(kpDagSize(epoch) / 256)
+	dagBytes := uint64(dagItems) * 256
+	l1Bytes := uint64(kpL1Words) * 4
+	const margin = 64 << 20
+
+	var free, total C.ulonglong
+	if code := int(C.cuda_mem_info(&free, &total)); code != 0 {
+		return cudaErr("cuMemGetInfo", code)
+	}
+	need := dagBytes + cacheBytes + l1Bytes + margin
+	if uint64(free) < need {
+		return fmt.Errorf("need %d MiB (DAG %d MiB + cache %d MiB + 64 MiB margin), free %d MiB",
+			need>>20, dagBytes>>20, cacheBytes>>20, uint64(free)>>20)
+	}
+
+	l := kpGetLight(epoch)
+	if uint64(len(l.cache))*4 != cacheBytes || uint64(len(l.l1))*4 != l1Bytes {
+		return fmt.Errorf("unexpected light cache layout for epoch %d", epoch)
+	}
+
+	var cachePtr, l1Ptr, dagPtr C.ulonglong
+	cleanup := func() {
+		if dagPtr != 0 {
+			C.cuda_mem_free(dagPtr)
+		}
+		if l1Ptr != 0 {
+			C.cuda_mem_free(l1Ptr)
+		}
+		if cachePtr != 0 {
+			C.cuda_mem_free(cachePtr)
+		}
+	}
+	if code := int(C.cuda_mem_alloc(&cachePtr, C.ulonglong(cacheBytes))); code != 0 {
+		return cudaErr("cuMemAlloc cache", code)
+	}
+	if code := int(C.cuda_mem_alloc(&l1Ptr, C.ulonglong(l1Bytes))); code != 0 {
+		cleanup()
+		return cudaErr("cuMemAlloc l1", code)
+	}
+	if code := int(C.cuda_mem_alloc(&dagPtr, C.ulonglong(dagBytes))); code != 0 {
+		cleanup()
+		return cudaErr("cuMemAlloc dag", code)
+	}
+	if code := int(C.cuda_memcpy_htod(cachePtr, unsafe.Pointer(&l.cache[0]), C.ulonglong(cacheBytes))); code != 0 {
+		cleanup()
+		return cudaErr("cuMemcpyHtoD cache", code)
+	}
+	if code := int(C.cuda_memcpy_htod(l1Ptr, unsafe.Pointer(&l.l1[0]), C.ulonglong(l1Bytes))); code != 0 {
+		cleanup()
+		return cudaErr("cuMemcpyHtoD l1", code)
+	}
+	grid := (l.dagItems + 255) / 256
+	if code := int(C.cuda_launch_build_dag(st.fnBuildDAG, C.uint(grid), C.uint(256),
+		cachePtr, dagPtr, C.uint(l.numParents), C.uint(l.reciprocal), C.uint(l.increment),
+		C.uint(l.shift), C.uint(l.dagItems))); code != 0 {
+		cleanup()
+		return cudaErr("cuLaunchKernel kawpow_build_dag", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		cleanup()
+		return cudaErr("cuCtxSynchronize kawpow_build_dag", code)
+	}
+
+	st.cachePtr = uint64(cachePtr)
+	st.cacheBytes = cacheBytes
+	st.l1Ptr = uint64(l1Ptr)
+	st.l1Bytes = l1Bytes
+	st.dagPtr = uint64(dagPtr)
+	st.dagBytes = dagBytes
+	st.dagItems = l.dagItems
+	st.dagRecip, st.dagIncr, st.dagShift = kpFastModData(l.dagItems)
+	st.epoch = epoch
+	st.hasEpoch = true
+	loggo.Info("CUDA KawPow epoch %d DAG ready: %d MiB in %v", epoch, dagBytes>>20, time.Since(start))
+	return nil
+}
+
+func (st *cudaState) hashBatch(blob []byte, height uint32, count int, out []byte) error {
+	padded := (count + 15) &^ 15
+	if padded > st.outCap {
+		return fmt.Errorf("batch %d exceeds capacity %d", padded, st.outCap)
+	}
+	if len(out) < padded*64 {
+		return fmt.Errorf("output buffer %d < %d", len(out), padded*64)
+	}
+	h0 := binary.LittleEndian.Uint32(blob[0:4])
+	h1 := binary.LittleEndian.Uint32(blob[4:8])
+	h2 := binary.LittleEndian.Uint32(blob[8:12])
+	h3 := binary.LittleEndian.Uint32(blob[12:16])
+	h4 := binary.LittleEndian.Uint32(blob[16:20])
+	h5 := binary.LittleEndian.Uint32(blob[20:24])
+	h6 := binary.LittleEndian.Uint32(blob[24:28])
+	h7 := binary.LittleEndian.Uint32(blob[28:32])
+	nonce0 := binary.LittleEndian.Uint32(blob[32:36])
+	nonce1 := binary.LittleEndian.Uint32(blob[36:40])
+	progNumber := height / kpPeriodLength
+	if !st.hasProgram || st.progNumber != progNumber {
+		prog := kpBuildProgram(height)
+		if code := int(C.cuda_memcpy_htod(C.ulonglong(st.progDevPtr), unsafe.Pointer(&prog[0]), C.ulonglong(kpProgWords*4))); code != 0 {
+			return cudaErr("cuMemcpyHtoD program", code)
+		}
+		st.progNumber = progNumber
+		st.hasProgram = true
+	}
+	grid := padded / 16
+	if code := int(C.cuda_launch_kawpow(st.fnHash, C.uint(grid), C.uint(256),
+		C.uint(h0), C.uint(h1), C.uint(h2), C.uint(h3),
+		C.uint(h4), C.uint(h5), C.uint(h6), C.uint(h7),
+		C.uint(nonce0), C.uint(nonce1),
+		C.ulonglong(st.dagPtr), C.ulonglong(st.l1Ptr),
+		C.uint(st.dagItems), C.uint(st.dagRecip), C.uint(st.dagIncr), C.uint(st.dagShift),
+		C.ulonglong(st.outBufPtr), C.uint(padded))); code != 0 {
+		return cudaErr("cuLaunchKernel kawpow_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize kawpow_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(padded*64))); code != 0 {
+		return cudaErr("cuMemcpyDtoH out", code)
+	}
+	return nil
+}
+
+func gpuKawPowBatch(blob []byte, height uint64, count int, out []byte) bool {
+	if !gpuOn.Load() || len(blob) < 40 || count <= 0 || count > gpuBatchCount {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil {
+		return false
+	}
+	epoch := uint32(height / kpEpochLength)
+	if err := st.ensureEpoch(epoch); err != nil {
+		return false
+	}
+	if err := st.hashBatch(blob, uint32(height), count, out); err != nil {
+		st.hasFailed = true
+		st.failedEpoch = epoch
+		st.failedErr = err
+		loggo.Warn("CUDA KawPow hash failed for epoch %d: %v (falling back to CPU)", epoch, err)
+		return false
+	}
+	return true
+}
+
+func nvrtcCompile(libPath string, src []byte, arch string) ([]byte, string, int) {
+	cLib := C.CString(libPath)
+	defer C.free(unsafe.Pointer(cLib))
+	cSrc := C.CString(string(src))
+	defer C.free(unsafe.Pointer(cSrc))
+	cArch := C.CString(arch)
+	defer C.free(unsafe.Pointer(cArch))
+	var outPtx *C.char
+	var outLen C.size_t
+	logBuf := make([]byte, 4096)
+	restorePath := func() {}
+	if runtime.GOOS == "windows" {
+		// NVRTC loads nvrtc-builtins64_*.dll by name, so its directory has to be
+		// on PATH while it compiles.
+		dir := filepath.Dir(libPath)
+		oldPath := os.Getenv("PATH")
+		_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+oldPath)
+		restorePath = func() { _ = os.Setenv("PATH", oldPath) }
+	}
+	code := int(C.cuda_nvrtc_compile(cLib, cSrc, cArch, &outPtx, &outLen,
+		(*C.char)(unsafe.Pointer(&logBuf[0])), C.size_t(len(logBuf))))
+	restorePath()
+	logMsg := C.GoString((*C.char)(unsafe.Pointer(&logBuf[0])))
+	if code != 0 || outPtx == nil {
+		return nil, logMsg, code
+	}
+	ptx := C.GoBytes(unsafe.Pointer(outPtx), C.int(outLen))
+	C.free(unsafe.Pointer(outPtx))
+	return ptx, logMsg, 0
+}
+
+func nvrtcLibraryCandidates() []string {
+	if p := os.Getenv("CPUMINER_NVRTC"); p != "" {
+		return []string{p}
+	}
+	var cands []string
+	seen := make(map[string]bool)
+	addDir := func(dir string) {
+		if dir == "" {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			lower := strings.ToLower(e.Name())
+			match := false
+			if runtime.GOOS == "windows" {
+				match = strings.HasPrefix(lower, "nvrtc64_") && strings.HasSuffix(lower, ".dll") && !strings.Contains(lower, ".alt.")
+			} else {
+				match = strings.HasPrefix(lower, "libnvrtc.so")
+			}
+			if !match {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			if !seen[p] {
+				seen[p] = true
+				cands = append(cands, p)
+			}
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		addDir(filepath.Dir(exe))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		addDir(wd)
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		addDir(dir)
+	}
+	if runtime.GOOS == "windows" {
+		addDir(filepath.Join(os.Getenv("SystemRoot"), "System32"))
+		if cudaPath := os.Getenv("CUDA_PATH"); cudaPath != "" {
+			addDir(filepath.Join(cudaPath, "bin"))
+			addDir(filepath.Join(cudaPath, "bin", "x64"))
+		}
+		root := `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA`
+		if entries, err := os.ReadDir(root); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					continue
+				}
+				addDir(filepath.Join(root, e.Name(), "bin"))
+				addDir(filepath.Join(root, e.Name(), "bin", "x64"))
+			}
+		}
+	} else {
+		for _, dir := range []string{
+			"/usr/local/cuda/lib64", "/usr/local/cuda/lib",
+			"/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu",
+			"/usr/lib64", "/usr/lib",
+		} {
+			addDir(dir)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(cands)))
+	return cands
+}

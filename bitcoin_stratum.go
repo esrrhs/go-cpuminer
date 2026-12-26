@@ -376,7 +376,9 @@ func (b *BStratum) handle(method string, params json.RawMessage) error {
 		loggo.Info("BStratum set difficulty %v", p[0])
 		b.rebuildCurrent()
 	case "mining.notify":
-		return b.handleNotify(params)
+		if err := b.handleNotify(params); err != nil {
+			return err
+		}
 	case "mining.set_target":
 		// KawPow pools (e.g. rvn.2miners.com) send the share target as a full
 		// 32-byte big-endian hex number instead of a difficulty scalar.
@@ -410,6 +412,13 @@ func (b *BStratum) handle(method string, params json.RawMessage) error {
 		b.stateLock.Unlock()
 		loggo.Info("BStratum set extranonce1 %v size %v", en1, size)
 		b.rebuildCurrent()
+	default:
+		return nil
+	}
+	// Any accepted job or target update proves the pool is alive; the watchdog
+	// in Failover drops connections that stay silent.
+	if b.hooks != nil && b.hooks.onJob != nil {
+		b.hooks.onJob()
 	}
 	return nil
 }
@@ -642,8 +651,12 @@ const verusHeaderSize = 4 + 32 + 32 + 32 + 4 + 4 + 32
 // copied as-is; ntime arrives little-endian already. The pool's 4-byte
 // extranonce1 is the first quarter of the nonce and the miner's extranonce2
 // fills the remaining 28 bytes, so the job's counter lives at offset 112.
-// The trailing "extra" field of the notification is appended unchanged: pools
-// hash the header together with it when they check a submitted share.
+// The trailing "extra" field of the notification is appended unchanged: this
+// follows the pool protocol (header and extra back to back). Note that a Verus
+// mainnet block hashes the header followed by nSolution as a CompactSize
+// prefixed vector instead (see hash/verus_realblock_test.go), and the live
+// pool's extra currently carries descriptor version 9; share acceptance on the
+// live pool is still unverified.
 func (b *BStratum) buildVerusJob(vj *verusJob) (*Job, error) {
 	b.stateLock.Lock()
 	en1, diff, targetHex := b.extranonce1, b.diff, b.targetHex

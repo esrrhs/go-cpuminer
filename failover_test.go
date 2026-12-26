@@ -41,7 +41,7 @@ func TestFailoverSkipsDeadPool(t *testing.T) {
 	stat := &Stat{}
 	f, err := newFailover([]string{deadAddr, pool.addr()}, func(server string, hooks *poolHooks) (poolClient, error) {
 		return NewStratum(server, NewAlgorithm("cn/0"), "wallet", "x", jobs, stat, false, false, hooks)
-	}, 5*time.Millisecond, 20*time.Millisecond)
+	}, 5*time.Millisecond, 20*time.Millisecond, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestFailoverRetriesAfterAllPoolsDown(t *testing.T) {
 	jobs := make(chan *Job, 2)
 	f, err := newFailover([]string{addr}, func(server string, hooks *poolHooks) (poolClient, error) {
 		return NewStratum(server, NewAlgorithm("cn/0"), "wallet", "x", jobs, &Stat{}, false, false, hooks)
-	}, 5*time.Millisecond, 10*time.Millisecond)
+	}, 5*time.Millisecond, 10*time.Millisecond, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestFailoverDropsPoolAfterRejections(t *testing.T) {
 		return p, nil
 	}
 
-	f, err := newFailover([]string{"a:1", "b:2"}, create, 5*time.Millisecond, 10*time.Millisecond)
+	f, err := newFailover([]string{"a:1", "b:2"}, create, 5*time.Millisecond, 10*time.Millisecond, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +160,53 @@ func TestFailoverDropsPoolAfterRejections(t *testing.T) {
 	defer mu.Unlock()
 	if pools["a:1"] == nil || atomic.LoadInt32(&pools["a:1"].closed) != 1 {
 		t.Fatal("the rejecting pool should be closed")
+	}
+}
+
+// TestFailoverReconnectsWhenPoolGoesSilent covers the phase 14 watchdog: a
+// pool that keeps the connection open but stops sending jobs is dropped after
+// the timeout and dialled again, while a pool that keeps sending jobs is left
+// alone.
+func TestFailoverReconnectsWhenPoolGoesSilent(t *testing.T) {
+	connected := make(chan string, 8)
+	create := func(server string, hooks *poolHooks) (poolClient, error) {
+		p := &stubPool{server: server, hooks: hooks}
+		connected <- server
+		return p, nil
+	}
+
+	timeout := 80 * time.Millisecond
+	f, err := newFailover([]string{"a:1"}, create, 5*time.Millisecond, 10*time.Millisecond, timeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if got := <-connected; got != "a:1" {
+		t.Fatalf("first pool = %v, want a:1", got)
+	}
+	waitFor(t, func() bool { return f.currentName() == "a:1" })
+
+	// Job updates arriving faster than the timeout keep the connection alive.
+	deadline := time.Now().Add(3 * timeout)
+	for time.Now().Before(deadline) {
+		f.hooks.onJob()
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case got := <-connected:
+		t.Fatalf("pool reconnected while jobs kept arriving: %v", got)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// Once the updates stop, the watchdog drops the connection and redials.
+	select {
+	case got := <-connected:
+		if got != "a:1" {
+			t.Fatalf("reconnected to %v, want a:1", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not reconnect after the pool went silent")
 	}
 }
 

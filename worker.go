@@ -47,10 +47,34 @@ func (w *Worker) start() {
 
 		for atomic.LoadUint64(&gSequence) == wj.seq {
 			job := wj.currentJob()
+			algo := job.algorithm.supportAlgoName()
+
+			if batch := hash.GPUBatchSize(algo); batch > 0 && job.size >= 40 {
+				n0 := wj.nonce0()
+				n1 := wj.nonce1()
+				hashes, mixes, ok := cy.SumMixBatch(wj.blob()[:job.size], algo, job.height, job.seed, batch)
+				if ok {
+					for i := 0; i < batch; i++ {
+						if !w.nextRound(wj) {
+							break
+						}
+						if atomic.LoadUint64(&gSequence) != wj.seq {
+							break
+						}
+						sum := hashes[i*32 : (i+1)*32]
+						if binary.LittleEndian.Uint64(sum[24:]) < job.target {
+							nonce := uint64(n0+uint32(i)) | uint64(n1)<<32
+							w.submit(job, nonce, mixes[i*32:(i+1)*32], sum)
+						}
+						atomic.AddUint32(&w.stat.hash, 1)
+					}
+					continue
+				}
+			}
+
 			currentJobNonces := wj.nonce0()
 			currentJobNonces1 := wj.nonce1()
 
-			algo := job.algorithm.supportAlgoName()
 			sum, mix := cy.SumMix(wj.blob()[0:job.size], algo, job.height, job.seed)
 
 			if !w.nextRound(wj) {
@@ -97,7 +121,11 @@ func (w *Worker) submit(job *Job, nonces uint64, mix []byte, hash []byte) {
 	jr := &JobResult{}
 	jr.job = job
 	jr.nonce = nonces
-	jr.mix = mix
+	// mix may point into a reusable hasher buffer (the GPU batch output), so
+	// keep a private copy until the share is submitted.
+	if mix != nil {
+		jr.mix = append([]byte(nil), mix...)
+	}
 	copy(jr.hash[:], hash)
 	w.result <- jr
 }
