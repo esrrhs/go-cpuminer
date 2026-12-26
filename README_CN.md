@@ -18,7 +18,7 @@
 - Kryptokrona 的共识算法是 CryptoNight Lite v1，用 `-algo cn-lite/1` 即可
 - 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS；另实现 Bitcoin Stratum（`-protocol bitcoin`）的订阅/授权/任务/提交，支持 `gr`、`kawpow/rvn`、yescrypt 系列与 yespower 系列；Verus 池走 `-protocol verus`，任务比普通 Bitcoin Stratum 多出 sapling root 与 solution 两个头部字段
 - RandomX 默认使用 256 MiB cache 和约 2 GiB dataset；`-rx-light` 跳过 dataset，速度会明显变慢
-- 可选的 CUDA 后端，用 `cuda` 构建标签隔离（cgo + NVIDIA 驱动；内核在运行时用 NVRTC 编译，找不到 NVRTC 时回退到内嵌的 compute_61 PTX），覆盖 `kawpow/rvn` 以及全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）；默认构建仍是纯 Go。RandomX、Argon2、AstroBWT、yespower/yescrypt、GhostRider 核心哈希与 VerusHash 仍在 CPU 上计算
+- 可选的 CUDA 后端，用 `cuda` 构建标签隔离（cgo + NVIDIA 驱动；内核在运行时用 NVRTC 编译，找不到 NVRTC 时回退到内嵌的 compute_61 PTX），覆盖 `kawpow/rvn`、全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）以及三个 Argon2 算法；默认构建仍是纯 Go。RandomX、AstroBWT、yespower/yescrypt、GhostRider 核心哈希与 VerusHash 仍在 CPU 上计算
 - 矿池下发尚未实现的算法时直接拒绝任务，不会用错误哈希去提交
 
 ## 编译
@@ -33,7 +33,7 @@ go build
 go build -tags cuda
 ```
 
-CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），按空闲显存选择批大小（2 的幂 256–4096），8 GB 显卡对 2 MiB 变体取 2048、对 4 MiB 的 `cn-heavy/*` 取 1024（都约 4 GiB），显存不足时回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
+CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），按空闲显存选择批大小（2 的幂 256–4096），8 GB 显卡对 2 MiB 变体取 2048、对 4 MiB 的 `cn-heavy/*` 取 1024（都约 4 GiB）。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
 
 交叉编译各平台并打包：
 
@@ -281,6 +281,8 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `argon2/chukwa` | 531.3 | Chukwa |
 | `argon2/chukwav2` | 206.5 | Chukwa v2 |
 | `argon2/wrkz` | 731.6 | WrkzCoin |
+
+用 `-tags cuda` 构建后，三个 Argon2 算法走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希在显存中保留自己的 Argon2 内存块（`argon2/chukwa` 与 `argon2/chukwav2` 为 256 KiB，`argon2/wrkz` 为 1 MiB）；批大小按空闲显存选择（1 MiB 变体取 4096，256 KiB 变体取 8192，8 GB 显卡上最多约 4 GiB）。内核直接移植 x/crypto/argon2 的 Argon2id 路径（p = 1、版本 0x13），包含 H0 的 BLAKE2b、初始块生成与最终密钥提取，与 CPU 结果逐位一致。
 
 #### AstroBWT
 

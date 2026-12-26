@@ -293,6 +293,15 @@ int cuda_launch_cn_variant(void *fn, unsigned int grid, unsigned int block,
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
 
+int cuda_launch_argon2(void *fn, unsigned int grid, unsigned int block,
+                       u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                       u32 count, u32 time, u32 memory, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &time, &memory, &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
 int cuda_ctx_sync(void) {
 	cuda_ctx_set();
 	return g_cu.cuCtxSynchronize();
@@ -436,11 +445,18 @@ var cnSource []byte
 //go:embed cn_cuda.ptx
 var cnPTX []byte
 
+//go:embed argon2_cuda.cu
+var argon2Source []byte
+
+//go:embed argon2_cuda.ptx
+var argon2PTX []byte
+
 var (
-	gpuMu        sync.Mutex
-	gpuState     *cudaState
-	gpuOn        atomic.Bool
-	gpuCNReadyOn atomic.Bool
+	gpuMu            sync.Mutex
+	gpuState         *cudaState
+	gpuOn            atomic.Bool
+	gpuCNReadyOn     atomic.Bool
+	gpuArgon2ReadyOn atomic.Bool
 )
 
 type cudaState struct {
@@ -496,6 +512,12 @@ type cudaState struct {
 	cnHost        []byte
 	cnFailed      bool
 	cnErr         error
+
+	argon2Module unsafe.Pointer
+	fnArgon2     unsafe.Pointer
+	argon2Source string
+	argon2Failed bool
+	argon2Err    error
 
 	smCount    int
 	occBlocks  int
@@ -598,6 +620,7 @@ func cudaInit(device int) (*cudaState, error) {
 			gpuCNReadyOn.Store(true)
 		}
 	}
+	gpuArgon2ReadyOn.Store(true)
 	loggo.Info("CUDA GPU ready: %s", st.info())
 	return st, nil
 }
@@ -845,6 +868,7 @@ func (st *cudaState) freeCN() {
 	st.cnRandSet = false
 	st.cnHost = nil
 	gpuCNReadyOn.Store(false)
+	gpuArgon2ReadyOn.Store(false)
 }
 
 func (st *cudaState) destroy() {
@@ -1050,12 +1074,11 @@ func gpuCNBatchFor(algo string) int {
 	return cnBatchForMem(freeMiB, p.memBytes)
 }
 
-func (st *cudaState) ensureCNBuffers(memBytes, batch int) error {
-	if batch <= 0 {
-		return errors.New("CryptoNight CUDA batch size is zero")
-	}
-	needScratch := uint64(batch) * uint64(memBytes)
-	if st.cnScratchCap >= needScratch && st.cnStatesCap >= batch {
+// ensureScratch makes sure the shared GPU scratchpad buffer holds at least
+// needBytes. CryptoNight, Argon2 and later kernels reuse it with their own
+// layouts, so switching algorithms does not keep several large buffers alive.
+func (st *cudaState) ensureScratch(needBytes uint64) error {
+	if st.cnScratch != 0 && st.cnScratchCap >= needBytes {
 		return nil
 	}
 	if st.cnScratch != 0 {
@@ -1063,38 +1086,50 @@ func (st *cudaState) ensureCNBuffers(memBytes, batch int) error {
 		st.cnScratch = 0
 		st.cnScratchCap = 0
 	}
-	if st.cnStates != 0 {
-		C.cuda_mem_free(C.ulonglong(st.cnStates))
-		st.cnStates = 0
-		st.cnStatesCap = 0
-	}
-	const maxCNBatch = 4096
-	statesFor := batch
-	if statesFor < maxCNBatch {
-		statesFor = maxCNBatch
-	}
-	stateBytes := uint64(statesFor) * 25 * 8
 	var free, total C.ulonglong
 	if code := int(C.cuda_mem_info(&free, &total)); code != 0 {
 		return cudaErr("cuMemGetInfo", code)
 	}
-	if uint64(free) < needScratch+stateBytes+(64<<20) {
-		return fmt.Errorf("need %d MiB for CN scratchpads (batch %d), free %d MiB",
-			(needScratch+stateBytes)>>20, batch, uint64(free)>>20)
+	if uint64(free) < needBytes+(64<<20) {
+		return fmt.Errorf("need %d MiB of GPU scratchpad, free %d MiB",
+			needBytes>>20, uint64(free)>>20)
 	}
-	var scratch, states C.ulonglong
-	if code := int(C.cuda_mem_alloc(&scratch, C.ulonglong(needScratch))); code != 0 {
-		return cudaErr("cuMemAlloc cn scratch", code)
-	}
-	if code := int(C.cuda_mem_alloc(&states, C.ulonglong(stateBytes))); code != 0 {
-		C.cuda_mem_free(scratch)
-		return cudaErr("cuMemAlloc cn states", code)
+	var scratch C.ulonglong
+	if code := int(C.cuda_mem_alloc(&scratch, C.ulonglong(needBytes))); code != 0 {
+		return cudaErr("cuMemAlloc scratch", code)
 	}
 	st.cnScratch = uint64(scratch)
-	st.cnScratchCap = needScratch
-	st.cnStates = uint64(states)
-	st.cnStatesCap = statesFor
-	loggo.Info("CUDA CryptoNight scratchpads ready: %d hashes, %d MiB", batch, needScratch>>20)
+	st.cnScratchCap = needBytes
+	return nil
+}
+
+func (st *cudaState) ensureCNBuffers(memBytes, batch int) error {
+	if batch <= 0 {
+		return errors.New("CryptoNight CUDA batch size is zero")
+	}
+	needScratch := uint64(batch) * uint64(memBytes)
+	if st.cnStatesCap < batch || st.cnStates == 0 {
+		if st.cnStates != 0 {
+			C.cuda_mem_free(C.ulonglong(st.cnStates))
+			st.cnStates = 0
+			st.cnStatesCap = 0
+		}
+		const maxCNBatch = 4096
+		statesFor := batch
+		if statesFor < maxCNBatch {
+			statesFor = maxCNBatch
+		}
+		stateBytes := uint64(statesFor) * 25 * 8
+		var states C.ulonglong
+		if code := int(C.cuda_mem_alloc(&states, C.ulonglong(stateBytes))); code != 0 {
+			return cudaErr("cuMemAlloc cn states", code)
+		}
+		st.cnStates = uint64(states)
+		st.cnStatesCap = statesFor
+	}
+	if err := st.ensureScratch(needScratch); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1217,6 +1252,149 @@ func gpuCNBatchHash(blob []byte, algo string, height uint64, count int, nonceOff
 		st.cnErr = err
 		gpuCNReadyOn.Store(false)
 		loggo.Warn("CUDA CryptoNight disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+func gpuArgon2Ready() bool { return gpuArgon2ReadyOn.Load() }
+
+func argon2BatchForMem(freeMiB uint64, memoryKiB uint32) int {
+	for _, batch := range []int{8192, 4096, 2048, 1024, 512, 256} {
+		needMiB := (uint64(batch)*uint64(memoryKiB) + 1023) >> 10
+		if freeMiB >= needMiB+1024 {
+			return batch
+		}
+	}
+	return 0
+}
+
+// gpuArgon2Batch returns the nonce count per GPU batch for an Argon2
+// algorithm, sized so its memory blocks fit next to a 1 GiB safety margin.
+func gpuArgon2Batch(algo string) int {
+	if !gpuArgon2ReadyOn.Load() {
+		return 0
+	}
+	p, ok := argon2Variants[algo]
+	if !ok {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return argon2BatchForMem(freeMiB, p.memory)
+}
+
+func (st *cudaState) loadArgon2Module() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, argon2Source, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA Argon2 NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = argon2PTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load Argon2 CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("argon2_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel argon2_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	st.argon2Module = module
+	st.fnArgon2 = fn
+	st.argon2Source = source
+	return nil
+}
+
+func (st *cudaState) argon2HashBatch(blob []byte, algo string, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("argon2 blob length %d out of range", len(blob))
+	}
+	p, ok := argon2Variants[algo]
+	if !ok {
+		return fmt.Errorf("no CUDA kernel for %s", algo)
+	}
+	batch := argon2BatchForMem(st.freeMiB, p.memory)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("argon2 batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("argon2 output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnArgon2 == nil {
+		if err := st.loadArgon2Module(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureScratch(uint64(count) * uint64(p.memory) * 1024); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD argon2 blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("argon2 nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	const block = 32
+	grid := (count + block - 1) / block
+	if code := int(C.cuda_launch_argon2(st.fnArgon2, C.uint(grid), C.uint(block),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.uint(p.time), C.uint(p.memory), C.ulonglong(st.cnScratch),
+		C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel argon2_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize argon2_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH argon2 out", code)
+	}
+	return nil
+}
+
+func gpuArgon2BatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuArgon2ReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.argon2Failed {
+		return false
+	}
+	if err := st.argon2HashBatch(blob, algo, count, nonceOffset, out); err != nil {
+		st.argon2Failed = true
+		st.argon2Err = err
+		gpuArgon2ReadyOn.Store(false)
+		loggo.Warn("CUDA Argon2 disabled: %v (falling back to CPU)", err)
 		return false
 	}
 	return true

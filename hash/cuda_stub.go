@@ -39,3 +39,15 @@ func gpuCNBatchFor(algo string) int {
 func gpuCNBatchHash(blob []byte, algo string, height uint64, count int, nonceOffset int, out []byte) bool {
 	return false
 }
+
+func gpuArgon2Ready() bool {
+	return false
+}
+
+func gpuArgon2Batch(algo string) int {
+	return 0
+}
+
+func gpuArgon2BatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	return false
+}
