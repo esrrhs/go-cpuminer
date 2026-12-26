@@ -302,6 +302,14 @@ int cuda_launch_argon2(void *fn, unsigned int grid, unsigned int block,
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
 
+int cuda_launch_astrobwt(void *fn, unsigned int grid, unsigned int block,
+                         u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                         u32 count, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count, &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
 int cuda_ctx_sync(void) {
 	cuda_ctx_set();
 	return g_cu.cuCtxSynchronize();
@@ -451,12 +459,19 @@ var argon2Source []byte
 //go:embed argon2_cuda.ptx
 var argon2PTX []byte
 
+//go:embed astrobwt_cuda.cu
+var astrobwtSource []byte
+
+//go:embed astrobwt_cuda.ptx
+var astrobwtPTX []byte
+
 var (
-	gpuMu            sync.Mutex
-	gpuState         *cudaState
-	gpuOn            atomic.Bool
-	gpuCNReadyOn     atomic.Bool
-	gpuArgon2ReadyOn atomic.Bool
+	gpuMu              sync.Mutex
+	gpuState           *cudaState
+	gpuOn              atomic.Bool
+	gpuCNReadyOn       atomic.Bool
+	gpuArgon2ReadyOn   atomic.Bool
+	gpuAstroBWTReadyOn atomic.Bool
 )
 
 type cudaState struct {
@@ -518,6 +533,12 @@ type cudaState struct {
 	argon2Source string
 	argon2Failed bool
 	argon2Err    error
+
+	astroModule unsafe.Pointer
+	fnAstro     unsafe.Pointer
+	astroSource string
+	astroFailed bool
+	astroErr    error
 
 	smCount    int
 	occBlocks  int
@@ -621,6 +642,7 @@ func cudaInit(device int) (*cudaState, error) {
 		}
 	}
 	gpuArgon2ReadyOn.Store(true)
+	gpuAstroBWTReadyOn.Store(true)
 	loggo.Info("CUDA GPU ready: %s", st.info())
 	return st, nil
 }
@@ -869,6 +891,7 @@ func (st *cudaState) freeCN() {
 	st.cnHost = nil
 	gpuCNReadyOn.Store(false)
 	gpuArgon2ReadyOn.Store(false)
+	gpuAstroBWTReadyOn.Store(false)
 }
 
 func (st *cudaState) destroy() {
@@ -1395,6 +1418,140 @@ func gpuArgon2BatchHash(blob []byte, algo string, count int, nonceOffset int, ou
 		st.argon2Err = err
 		gpuArgon2ReadyOn.Store(false)
 		loggo.Warn("CUDA Argon2 disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+func gpuAstroBWTReady() bool { return gpuAstroBWTReadyOn.Load() }
+
+// astrobwtScratchPerHash is AB_SCRATCH_BYTES from astrobwt_cuda.cu: the stage
+// buffer plus two index arrays for the largest possible stage 2.
+const astrobwtScratchPerHash = 10762752
+
+func astrobwtBatchForMem(freeMiB uint64) int {
+	for _, batch := range []int{512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
+		needMiB := (uint64(batch)*astrobwtScratchPerHash + (1 << 20) - 1) >> 20
+		if freeMiB >= needMiB+1024 {
+			return batch
+		}
+	}
+	return 0
+}
+
+func gpuAstroBWTBatch() int {
+	if !gpuAstroBWTReadyOn.Load() {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return astrobwtBatchForMem(freeMiB)
+}
+
+func (st *cudaState) loadAstroBWTModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, astrobwtSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA AstroBWT NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = astrobwtPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load AstroBWT CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("astrobwt_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel astrobwt_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	st.astroModule = module
+	st.fnAstro = fn
+	st.astroSource = source
+	return nil
+}
+
+func (st *cudaState) astroHashBatch(blob []byte, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("astrobwt blob length %d out of range", len(blob))
+	}
+	batch := astrobwtBatchForMem(st.freeMiB)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("astrobwt batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("astrobwt output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnAstro == nil {
+		if err := st.loadAstroBWTModule(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureScratch(uint64(count) * astrobwtScratchPerHash); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD astrobwt blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("astrobwt nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	if code := int(C.cuda_launch_astrobwt(st.fnAstro, C.uint(count), C.uint(32),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel astrobwt_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize astrobwt_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH astrobwt out", code)
+	}
+	return nil
+}
+
+func gpuAstroBWTBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuAstroBWTReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.astroFailed {
+		return false
+	}
+	if err := st.astroHashBatch(blob, count, nonceOffset, out); err != nil {
+		st.astroFailed = true
+		st.astroErr = err
+		gpuAstroBWTReadyOn.Store(false)
+		loggo.Warn("CUDA AstroBWT disabled: %v (falling back to CPU)", err)
 		return false
 	}
 	return true

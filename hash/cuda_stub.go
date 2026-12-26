@@ -51,3 +51,15 @@ func gpuArgon2Batch(algo string) int {
 func gpuArgon2BatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
 	return false
 }
+
+func gpuAstroBWTReady() bool {
+	return false
+}
+
+func gpuAstroBWTBatch() int {
+	return 0
+}
+
+func gpuAstroBWTBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	return false
+}

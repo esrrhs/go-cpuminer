@@ -648,6 +648,25 @@ NiceHash：
 - 测试：`hash/cuda_argon2_test.go` 对三个算法比较 GPU 与 CPU 的官方向量、64 个批内 nonce 结果；NVRTC 与内嵌 PTX 均通过。
 - 限制：RandomX、AstroBWT、yespower/yescrypt、GhostRider 核心哈希与 VerusHash 仍为 CPU 实现。
 
+## 阶段 19：CUDA 支持 AstroBWT
+
+要做的事：
+
+- 新增 `hash/astrobwt_cuda.cu` 与 compute_61 内嵌 PTX，实现 `astrobwt` 内核：SHA3-256（blob 与两阶段结果）、Salsa20/20 密钥流、两阶段排序与收集。每个哈希由一个 32 线程 block 处理，工作区约 10.3 MiB（阶段缓冲加两个 u32 索引数组，其中一个复用为收集字节缓冲）。
+- 将 CPU 的计数排序加插入排序替换为等价的稳定 8 位 LSD 基数排序：复合键为 `(BE64(v[pos:])>>21, BE64(v[pos+5:]), pos)`，先 8 趟排第二个窗口、再 6 趟排第一个窗口，块内并行计数、前缀和与回写，保证与 CPU 排序结果逐位一致。
+- 批大小按空闲显存选择（上限 512，8 GB 卡约 5.1 GiB），与 Argon2/CryptoNight 复用同一共享 scratchpad；模块首次使用时惰性加载，失败回退 CPU；`GPUAlgo`、`GPUBatchSize`、`SumMixBatch` 与单哈希 `Sum` 均接入。
+
+验收：
+
+- `astrobwt` 在 GPU 上与 CPU 逐位一致（官方向量与批内 nonce 递增），NVRTC 与内嵌 PTX 两条路径都通过。
+- `go build ./...`、`go vet ./...`、`go test ./...` 与 `go test -tags cuda ./...` 全部通过。
+
+### 阶段 19 进展
+
+- 内核：`hash/astrobwt_cuda.cu`（约 300 KiB compute_61 PTX）实现 SHA3-256、Salsa20、稳定 LSD 基数排序与收集；`hash/cuda.go` 增加 AstroBWT 惰性模块加载、批大小与启动路径。
+- 测试：`hash/cuda_astrobwt_test.go` 比较 GPU 与 CPU 的官方向量、4 个批内 nonce 结果；NVRTC 与内嵌 PTX 均通过。单哈希约 1.9 秒（内嵌 PTX），4 个哈希一批约 1 秒，吞吐低于 CPU（72 H/s），定位为 CPU 繁忙时的卸载路径。
+- 限制：RandomX、yespower/yescrypt、GhostRider 核心哈希与 VerusHash 仍为 CPU 实现。
+
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
@@ -681,8 +700,9 @@ NiceHash：
 17. 阶段 16：CUDA 支持 `cn/gpu` 与 `cn/ccx`。
 18. 阶段 17：CUDA 覆盖全部 CryptoNight 变体。
 19. 阶段 18：CUDA 支持 Argon2。
+20. 阶段 19：CUDA 支持 AstroBWT。
 
-阶段 0–18 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–19 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -707,12 +727,13 @@ NiceHash：
 | 16 CUDA `cn/gpu`/`cn/ccx` | 完成 | 2026-12-26：`hash/cn_cuda.cu` + `hash/cn_cuda.ptx` 实现 `cn/gpu` 与 `cn/ccx` 内核，T 表由 Go 生成上传、每线程 2 MiB 显存 scratchpad，按空闲显存选批大小（8 GB 卡 2048）；向量与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径与 CPU 逐位一致，worker 批处理覆盖 `cn/ccx` 无 mix 路径。GTX 1070 实测 `cn/ccx` 约 450 H/s（CPU 13.1 H/s）、`cn/gpu` 约 87 H/s（CPU 0.25 H/s）；显存不足或内核失败时回退 CPU。 |
 | 17 CUDA 全部 CryptoNight | 完成 | 2026-12-26：`cn_variant_hash` 通用内核覆盖 18 个经典变体、`cn/upx2` 与 6 个 `cn/gr-*` 轮（共 25 个），`cn/r` 随机数学程序按高度在 Go 侧生成上传；按变体 scratchpad 大小选批（2 MiB 取 2048、4 MiB heavy 取 1024、小 scratchpad 取 4096），scratchpad/状态缓冲区按需扩容。25 个算法的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；`go test ./...` 与 `go test -tags cuda ./...` 通过。RandomX、Argon2、AstroBWT、yespower/yescrypt、GhostRider 核心哈希与 VerusHash 仍为 CPU 实现。 |
 | 18 CUDA Argon2 | 完成 | 2026-12-26：新增 `hash/argon2_cuda.cu` + 内嵌 compute_61 PTX（约 880 KiB），移植 x/crypto/argon2 的 Argon2id p=1 路径（BLAKE2b H0/初始块/密钥提取、块压缩、数据无关与相关寻址），覆盖 `argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`；每线程 256 KiB/1 MiB 内存块，共享 scratchpad 复用，按空闲显存选批（4096/8192）；模块惰性加载，NVRTC 与内嵌 PTX 两条路径均通过，官方向量与 64 个批内 nonce 与 CPU 逐位一致。 |
+| 19 CUDA AstroBWT | 完成 | 2026-12-26：新增 `hash/astrobwt_cuda.cu` + 内嵌 compute_61 PTX（约 300 KiB），每哈希一个 32 线程 block，内核内完成 SHA3-256、Salsa20 与稳定 8 位 LSD 基数排序（等价于 CPU 计数排序加插入排序），工作区约 10.3 MiB，批上限 512；NVRTC 与内嵌 PTX 两条路径的官方向量与批内 nonce 均与 CPU 逐位一致，吞吐低于 CPU，定位为卸载路径。 |
 
-## 下一轮候选（阶段 19 起）
+## 下一轮候选（阶段 20 起）
 
 按价值排序，开工前先确认目标矿池或节点仍在运行：
 
-1. CUDA 支持剩余算法：AstroBWT、VerusHash、yespower/yescrypt 12 个变体、GhostRider 15 个核心哈希、RandomX 5 个变体；每个家族单独成阶段，要求 GPU 与 CPU 逐位一致。
+1. CUDA 支持剩余算法：VerusHash、yespower/yescrypt 12 个变体、GhostRider 15 个核心哈希、RandomX 5 个变体；每个家族单独成阶段，要求 GPU 与 CPU 逐位一致。
 2. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
 3. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
 4. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。

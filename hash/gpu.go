@@ -30,6 +30,9 @@ func GPUAlgo(algo string) bool {
 	if _, ok := argon2Variants[algo]; ok {
 		return gpuArgon2Ready()
 	}
+	if algo == astrobwtAlgo {
+		return gpuAstroBWTReady()
+	}
 	return false
 }
 
@@ -44,6 +47,9 @@ func GPUBatchSize(algo string) int {
 	}
 	if _, ok := argon2Variants[algo]; ok {
 		return gpuArgon2Batch(algo)
+	}
+	if algo == astrobwtAlgo {
+		return gpuAstroBWTBatch()
 	}
 	return gpuCNBatchFor(algo)
 }
@@ -88,6 +94,25 @@ func (h *Hasher) SumMixBatch(blob []byte, algo string, height uint64, seed []byt
 		hashes := h.gpuOutBuf[:count*32]
 		mixes := h.gpuOutBuf[padded*32 : padded*32+count*32]
 		return hashes, mixes, true
+	}
+
+	if algo == astrobwtAlgo {
+		if count > gpuAstroBWTBatch() || len(blob) == 0 || len(blob) > 4096 {
+			return nil, nil, false
+		}
+		if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
+			return nil, nil, false
+		}
+		total := count * 32
+		if cap(h.gpuOutBuf) < total {
+			h.gpuOutBuf = make([]byte, total)
+		} else {
+			h.gpuOutBuf = h.gpuOutBuf[:total]
+		}
+		if !gpuAstroBWTBatchHash(blob, count, nonceOffset, h.gpuOutBuf) {
+			return nil, nil, false
+		}
+		return h.gpuOutBuf[:total], nil, true
 	}
 
 	if _, ok := argon2Variants[algo]; ok {

@@ -128,6 +128,11 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return h.cnExtState(cnGPUMem).sumGPU(blob)
 	}
 	if algo == astrobwtAlgo {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return astrobwtSum(blob)
 	}
 	if algo == grAlgo {

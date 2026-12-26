@@ -20,7 +20,7 @@ CPU miner written in pure Go.
 - Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
 - Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, `verushash`, the yescrypt variants and the yespower family; Verus pools (`-protocol verus`) use the same calls with the extra sapling root and solution header fields
 - RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
-- Optional CUDA backend for `kawpow/rvn`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds) and the three Argon2 algorithms behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go. RandomX, AstroBWT, yespower/yescrypt, the GhostRider core hashes and VerusHash still hash on the CPU
+- Optional CUDA backend for `kawpow/rvn`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds), the three Argon2 algorithms and `astrobwt` behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go. RandomX, yespower/yescrypt, the GhostRider core hashes and VerusHash still hash on the CPU
 - Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
 ## Build
@@ -35,7 +35,7 @@ Optional CUDA build (KawPow and all CryptoNight variants):
 go build -tags cuda
 ```
 
-The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; CryptoNight keeps one scratchpad per hash in VRAM (sized by the variant: 128 KiB to 4 MiB) and chooses a batch size (power of two, 256-4096) from free VRAM, so an 8 GB card gets 2048 hashes for 2 MiB variants and 1024 for `cn-heavy/*` (about 4 GiB either way). Argon2 keeps its 256 KiB or 1 MiB memory blocks per hash in the same shared scratchpad and picks a batch of up to 8192 hashes from free VRAM. All of them fall back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
+The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; CryptoNight keeps one scratchpad per hash in VRAM (sized by the variant: 128 KiB to 4 MiB) and chooses a batch size (power of two, 256-4096) from free VRAM, so an 8 GB card gets 2048 hashes for 2 MiB variants and 1024 for `cn-heavy/*` (about 4 GiB either way). Argon2 keeps its 256 KiB or 1 MiB memory blocks per hash in the same shared scratchpad and picks a batch of up to 8192 hashes from free VRAM. AstroBWT needs about 10.3 MiB of workspace per hash (two stages of Salsa20 bytes plus two index arrays), so its batch is at most 512 hashes (about 5.1 GiB) on an 8 GB card and shrinks with free VRAM. All of them fall back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
 
 Cross-compile all platforms and zip artifacts:
 
@@ -291,6 +291,8 @@ With `-tags cuda`, all three Argon2 algorithms hash on an NVIDIA GPU (`-gpu=fals
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
 | `astrobwt` | 72.3 | DERO |
+
+With `-tags cuda`, `astrobwt` hashes on an NVIDIA GPU (`-gpu=false` disables it). One block of 32 threads handles one hash: Salsa20 generation is parallel across the block, and the CPU insertion sort is replaced by the equivalent stable 8-bit LSD radix sort on the composite key (top 43 bits of the 8-byte window at pos, then the 8 bytes at pos+5, then pos), with SHA3-256 done in-kernel. The result matches the CPU vector bit for bit; each hash needs about 10.3 MiB of workspace, so the batch is at most 512 hashes on an 8 GB card. GPU throughput is lower than the CPU here because of the serial sort passes and the large workspace; it is intended for offloading when the CPU is busy.
 
 #### GhostRider
 
