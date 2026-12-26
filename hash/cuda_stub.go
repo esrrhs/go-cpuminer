@@ -32,10 +32,10 @@ func gpuCNReady() bool {
 	return false
 }
 
-func gpuCNBatch() int {
+func gpuCNBatchFor(algo string) int {
 	return 0
 }
 
-func gpuCNBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+func gpuCNBatchHash(blob []byte, algo string, height uint64, count int, nonceOffset int, out []byte) bool {
 	return false
 }

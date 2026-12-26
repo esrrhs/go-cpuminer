@@ -607,6 +607,28 @@ NiceHash：
 - 实测（GTX 1070 8 GB，compute 6.1，批大小 2048，4 GiB scratchpad）：`cn/ccx` 约 450 H/s（CPU 13.1 H/s，约 35 倍），`cn/gpu` 约 87 H/s（CPU 0.25 H/s，约 350 倍）。`cn/gpu` 单线程单哈希约 25–33 秒，依赖批并行；两个内核寄存器占用较高（`cn/gpu` 约 235、`cn/ccx` 约 206），后续仍有优化空间。
 - 限制：显存不足（小于约 1.5 GiB 空闲）或内核失败时回退 CPU；cuda 构建仍需要 cgo 与 C 编译器；`cn/gpu`、`cn/ccx` 的 GPU 路径只在 NVIDIA 显卡上生效。
 
+## 阶段 17：CUDA 覆盖全部 CryptoNight 变体
+
+要做的事：
+
+- 在 `hash/cn_cuda.cu` 中新增通用 `cn_variant_hash` 内核，用一个内核覆盖 18 个经典 CryptoNight 变体（`cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`）、`cn/upx2` 与 6 个 `cn/gr-*` 轮，参数与 gohome `crypto/cryptonight` 和 `cnExtVariants` 逐位对齐。
+- 内核通过标志位组合 variant 1 tweak、variant 2 shuffle 与整数运算、反向 shuffle、heavy 初始化/主循环/收尾、xhv 除法 tweak、rto/tube 额外异或、heavy single round；`cn/r` 的随机数学程序按高度在 Go 侧用 `cnV4RandomMathInit` 生成后上传显存，同一高度只上传一次。
+- 批大小按变体 scratchpad 大小与空闲显存选择（2 MiB 变体 8 GB 卡取 2048，4 MiB heavy 取 1024，小 scratchpad 可取 4096），scratchpad 与状态缓冲区按需扩容复用；`GPUAlgo`/`GPUBatchSize`/`SumMixBatch` 与单哈希 `Sum` 均覆盖新增算法，worker/tester 沿用现有批处理路径。
+- 重新生成 compute_61 内嵌 PTX（`hash/cn_cuda.ptx`）；仍不改变默认纯 Go 构建与五平台 CI。
+
+验收：
+
+- 25 个新增算法在 GPU 上与 CPU 逐位一致（单哈希与批内 nonce 递增），NVRTC 与内嵌 PTX 两条路径都通过。
+- `go build ./...`、`go vet ./...`、`go test ./...` 与 `go test -tags cuda ./...` 全部通过。
+- README/README_CN 如实列出已支持与仍仅 CPU 的算法。
+
+### 阶段 17 进展
+
+- 内核：`hash/cn_cuda.cu` 增加 `cn_variant_hash`、`cn_single_round_heavy`、`cn_v2_sqrt`、`cn_v4_random_math` 与 `cn_variant_main`；`hash/cn_cuda.ptx` 重新生成（compute_61）。`cn/r` 的随机数学程序在 `hash/cn_variants.go` 中按 gohome 的 `v4_random_math_init` 移植生成，打包为 71 条指令上传。
+- Go 侧：`hash/cn_variants.go` 汇总经典变体与 `cnExtVariants` 参数；`hash/cuda.go` 增加通用内核启动参数与按变体计算批大小、随机数学程序缓存、scratchpad/状态缓冲区按需扩容；`hash/gpu.go`、`hash/hash.go` 将新增算法接入批处理与单哈希 GPU 路径。
+- 测试：`hash/cuda_cn_test.go` 对 25 个新增算法逐一比较 GPU 与 CPU 的单哈希和批内 nonce 结果；NVRTC 与内嵌 PTX 均通过，原有 `cn/gpu`、`cn/ccx`、KawPow 测试保持通过。
+- 限制：RandomX、Argon2、AstroBWT、yespower/yescrypt、GhostRider 的 15 个核心哈希与 VerusHash 仍只有 CPU 实现，留待后续阶段；`cn/r` 单线程延迟较高（约 9.7 秒），依赖批并行。
+
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
@@ -638,8 +660,9 @@ NiceHash：
 15. 阶段 14：协议健壮性补齐（看门狗、solo 多节点、Verus 真实区块校验）。
 16. 阶段 15：可选 CUDA 后端（KawPow）。
 17. 阶段 16：CUDA 支持 `cn/gpu` 与 `cn/ccx`。
+18. 阶段 17：CUDA 覆盖全部 CryptoNight 变体。
 
-阶段 0–16 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–17 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -662,11 +685,13 @@ NiceHash：
 | 14 协议健壮性补齐 | 完成 | 2026-12-26：矿池无任务看门狗（120 秒无 job/target 断开重连，连续 3 次计为失败换池，测试 80ms 阈值验证）；solo 多节点 failover（启动跳过 500 节点、运行中失败切换并提交，均有假节点测试）；Verus 真实区块 2000000 校验：带 CompactSize 前缀的 `header+solution` 精确复现区块哈希并通过 target，不带前缀则不能，布局锁进 `hash/verus_realblock_test.go`。发现当前主网 solution 描述符版本 9 对应 VerusHash V2_3，本仓库仅 V2_2，矿池 `extra` 为 281 字节，矿池路径仍未验证。 |
 | 15 可选 CUDA 后端 | 完成 | 2026-12-26：`cuda` 构建标签 + cgo，动态加载驱动 API，NVRTC 运行时编译 + compute_61 内嵌 PTX 回退，默认构建与五平台 CI 不变；阶段 15 只覆盖 `kawpow/rvn`，`cn/gpu` 与 `cn/ccx` 留待后续。4 组向量与批内 nonce 在 NVRTC 与 PTX 两条路径均与 CPU 逐位一致；GTX 1070（epoch 0，批大小 8192，桌面有并发 GPU 占用）benchmark 约 0.83 MH/s；当前 epoch DAG 约 6 GiB，显存不足时回退 CPU。 |
 | 16 CUDA `cn/gpu`/`cn/ccx` | 完成 | 2026-12-26：`hash/cn_cuda.cu` + `hash/cn_cuda.ptx` 实现 `cn/gpu` 与 `cn/ccx` 内核，T 表由 Go 生成上传、每线程 2 MiB 显存 scratchpad，按空闲显存选批大小（8 GB 卡 2048）；向量与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径与 CPU 逐位一致，worker 批处理覆盖 `cn/ccx` 无 mix 路径。GTX 1070 实测 `cn/ccx` 约 450 H/s（CPU 13.1 H/s）、`cn/gpu` 约 87 H/s（CPU 0.25 H/s）；显存不足或内核失败时回退 CPU。 |
+| 17 CUDA 全部 CryptoNight | 完成 | 2026-12-26：`cn_variant_hash` 通用内核覆盖 18 个经典变体、`cn/upx2` 与 6 个 `cn/gr-*` 轮（共 25 个），`cn/r` 随机数学程序按高度在 Go 侧生成上传；按变体 scratchpad 大小选批（2 MiB 取 2048、4 MiB heavy 取 1024、小 scratchpad 取 4096），scratchpad/状态缓冲区按需扩容。25 个算法的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；`go test ./...` 与 `go test -tags cuda ./...` 通过。RandomX、Argon2、AstroBWT、yespower/yescrypt、GhostRider 核心哈希与 VerusHash 仍为 CPU 实现。 |
 
-## 下一轮候选（阶段 17 起）
+## 下一轮候选（阶段 18 起）
 
 按价值排序，开工前先确认目标矿池或节点仍在运行：
 
-1. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
-2. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
-3. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。
+1. CUDA 支持剩余算法：Argon2 三个变体、AstroBWT、VerusHash、yespower/yescrypt 12 个变体、GhostRider 15 个核心哈希、RandomX 5 个变体；每个家族单独成阶段，要求 GPU 与 CPU 逐位一致。
+2. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
+3. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
+4. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。

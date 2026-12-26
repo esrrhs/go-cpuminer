@@ -151,12 +151,17 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return argon2Sum(algo, blob)
 	}
 	if v, ok := cnExtVariants[algo]; ok {
-		if algo == cnCCXAlgo && GPUAvailable() {
+		if GPUAvailable() && GPUAlgo(algo) {
 			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
 				return out
 			}
 		}
 		return h.cnExtState(v.memBytes).sum(v, blob)
+	}
+	if _, ok := cnClassicParams[algo]; ok && GPUAvailable() {
+		if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+			return out
+		}
 	}
 	if h.cn == nil || !Supported(algo) {
 		return nil

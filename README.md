@@ -20,7 +20,7 @@ CPU miner written in pure Go.
 - Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
 - Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, `verushash`, the yescrypt variants and the yespower family; Verus pools (`-protocol verus`) use the same calls with the extra sapling root and solution header fields
 - RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
-- Optional CUDA backend for `kawpow/rvn`, `cn/gpu` and `cn/ccx` behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go
+- Optional CUDA backend for `kawpow/rvn` and every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds) behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go. RandomX, Argon2, AstroBWT, yespower/yescrypt, the GhostRider core hashes and VerusHash still hash on the CPU
 - Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
 ## Build
@@ -29,13 +29,13 @@ CPU miner written in pure Go.
 go build
 ```
 
-Optional CUDA build (KawPow, cn/gpu, cn/ccx):
+Optional CUDA build (KawPow and all CryptoNight variants):
 
 ```
 go build -tags cuda
 ```
 
-The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; `cn/gpu` and `cn/ccx` keep one 2 MiB scratchpad per hash in VRAM and choose a batch size (power of two, 256-4096) from free VRAM (2048 hashes, 4 GiB, on an 8 GB card), falling back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
+The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; CryptoNight keeps one scratchpad per hash in VRAM (sized by the variant: 128 KiB to 4 MiB) and chooses a batch size (power of two, 256-4096) from free VRAM, so an 8 GB card gets 2048 hashes for 2 MiB variants and 1024 for `cn-heavy/*` (about 4 GiB either way), falling back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
 
 Cross-compile all platforms and zip artifacts:
 
@@ -274,7 +274,7 @@ Measured on 2026-12-20 on the same i7-6700K, one process per algorithm, one warm
 | `cn/gr-turtle` | 157.2 | GhostRider round only, not a pool algorithm |
 | `cn/gr-turtle-lite` | 163.6 | GhostRider round only, not a pool algorithm |
 
-With `-tags cuda`, `cn/gpu` and `cn/ccx` hash on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps a 2 MiB scratchpad in VRAM; the batch size is chosen from free VRAM (2048 hashes, 4 GiB, on an 8 GB card). Measured on a GTX 1070 (8 GB, compute 6.1, batch 2048): `cn/ccx` about 450 H/s and `cn/gpu` about 87 H/s, against 13.1 and 0.25 H/s on one CPU thread. If VRAM is too low or a kernel fails, the miner logs the reason once and falls back to the CPU.
+With `-tags cuda`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds) hashes on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps one scratchpad in VRAM sized by the variant (2 MiB for standard CryptoNight, 1 MiB for lite, 4 MiB for heavy, 256-512 KiB for pico and `cn/gr-*`); the batch size is chosen from free VRAM (2048 hashes, 4 GiB, on an 8 GB card for 2 MiB variants; 1024 for 4 MiB `cn-heavy/*`). The generic kernel is a direct port of gohome's CryptoNight implementations, covering variant 1/2 tweaks, heavy init and implode, the reversed shuffle, rto/xhv tweaks and the height-dependent `cn/r` random math program. Measured on a GTX 1070 (8 GB, compute 6.1): `cn/ccx` about 450 H/s and `cn/gpu` about 87 H/s, against 13.1 and 0.25 H/s on one CPU thread. If VRAM is too low or a kernel fails, the miner logs the reason once and falls back to the CPU.
 
 #### Argon2
 
@@ -330,7 +330,7 @@ With `-tags cuda`, `cn/gpu` and `cn/ccx` hash on an NVIDIA GPU (`-gpu=false` dis
 | --- | ---: | --- |
 | `kawpow/rvn` | 48.4 | Ravencoin; CPU fallback, GPU algorithm |
 
-With `-tags cuda`, `kawpow/rvn`, `cn/gpu` and `cn/ccx` hash on an NVIDIA GPU instead (KawPow about 0.83 MH/s under desktop load and 1.25 MH/s idle on a GTX 1070 in epoch 0; CryptoNight numbers in the CryptoNight extensions section); see the Ravencoin section for requirements.
+With `-tags cuda`, `kawpow/rvn` and all CryptoNight variants (classic, `cn/gpu`, `cn/ccx`, `cn/upx2`, `cn/gr-*`) hash on an NVIDIA GPU instead (KawPow about 0.83 MH/s under desktop load and 1.25 MH/s idle on a GTX 1070 in epoch 0; CryptoNight numbers in the CryptoNight sections); see the Ravencoin section for requirements.
 
 `verushash` went from about 2730 H/s to over 6000 H/s once Haraka's AES round used T-tables. The memory-hard yescrypt/yespower variants are limited by scalar throughput: `pwxform` accounts for more than 70% of their time, so closing that gap needs SIMD.
 

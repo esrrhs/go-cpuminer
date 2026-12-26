@@ -10,9 +10,10 @@ const gpuBatchCount = 8192
 // alongside cn/gpu.
 const cnCCXAlgo = "cn/ccx"
 
-// GPUAlgo reports whether the CUDA backend accelerates algo. KawPow and the
-// two CryptoNight GPU variants have kernels; every other algorithm always
-// hashes on the CPU.
+// GPUAlgo reports whether the CUDA backend accelerates algo. KawPow and every
+// CryptoNight variant with a CUDA kernel (cn/gpu, cn/ccx and the generic
+// kernel variants) are accelerated; every other algorithm always hashes on
+// the CPU.
 func GPUAlgo(algo string) bool {
 	if !GPUAvailable() {
 		return false
@@ -21,6 +22,9 @@ func GPUAlgo(algo string) bool {
 	case kawpowAlgo:
 		return true
 	case cnGPUAlgo, cnCCXAlgo:
+		return gpuCNReady()
+	}
+	if _, ok := cnGenericParams(algo); ok {
 		return gpuCNReady()
 	}
 	return false
@@ -35,7 +39,7 @@ func GPUBatchSize(algo string) int {
 	if algo == kawpowAlgo {
 		return gpuBatchCount
 	}
-	return gpuCNBatch()
+	return gpuCNBatchFor(algo)
 }
 
 // GPUNonceOffset returns the nonce offset used by a benchmark or test blob for
@@ -80,7 +84,7 @@ func (h *Hasher) SumMixBatch(blob []byte, algo string, height uint64, seed []byt
 		return hashes, mixes, true
 	}
 
-	if count > gpuCNBatch() || len(blob) == 0 || len(blob) > 4096 {
+	if count > gpuCNBatchFor(algo) || len(blob) == 0 || len(blob) > 4096 {
 		return nil, nil, false
 	}
 	if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
@@ -92,7 +96,7 @@ func (h *Hasher) SumMixBatch(blob []byte, algo string, height uint64, seed []byt
 	} else {
 		h.gpuOutBuf = h.gpuOutBuf[:total]
 	}
-	if !gpuCNBatchHash(blob, algo, count, nonceOffset, h.gpuOutBuf) {
+	if !gpuCNBatchHash(blob, algo, height, count, nonceOffset, h.gpuOutBuf) {
 		return nil, nil, false
 	}
 	return h.gpuOutBuf[:total], nil, true
