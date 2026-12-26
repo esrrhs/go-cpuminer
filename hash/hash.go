@@ -147,6 +147,11 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return kawpowSum(blob, height)
 	}
 	if algo == verusHashAlgo {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return verusHash(blob)
 	}
 	if v, ok := yespowerVariants[algo]; ok {

@@ -63,3 +63,15 @@ func gpuAstroBWTBatch() int {
 func gpuAstroBWTBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
 	return false
 }
+
+func gpuVerusReady() bool {
+	return false
+}
+
+func gpuVerusBatch() int {
+	return 0
+}
+
+func gpuVerusBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	return false
+}

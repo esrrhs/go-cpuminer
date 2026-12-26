@@ -310,6 +310,15 @@ int cuda_launch_astrobwt(void *fn, unsigned int grid, unsigned int block,
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
 
+int cuda_launch_verushash(void *fn, unsigned int grid, unsigned int block,
+                          u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                          u32 count, u64 tables, u64 rc, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &tables, &rc, &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
 int cuda_ctx_sync(void) {
 	cuda_ctx_set();
 	return g_cu.cuCtxSynchronize();
@@ -465,6 +474,12 @@ var astrobwtSource []byte
 //go:embed astrobwt_cuda.ptx
 var astrobwtPTX []byte
 
+//go:embed verushash_cuda.cu
+var verushashSource []byte
+
+//go:embed verushash_cuda.ptx
+var verushashPTX []byte
+
 var (
 	gpuMu              sync.Mutex
 	gpuState           *cudaState
@@ -472,6 +487,7 @@ var (
 	gpuCNReadyOn       atomic.Bool
 	gpuArgon2ReadyOn   atomic.Bool
 	gpuAstroBWTReadyOn atomic.Bool
+	gpuVerusReadyOn    atomic.Bool
 )
 
 type cudaState struct {
@@ -539,6 +555,14 @@ type cudaState struct {
 	astroSource string
 	astroFailed bool
 	astroErr    error
+
+	verusModule unsafe.Pointer
+	fnVerus     unsafe.Pointer
+	verusSource string
+	verusTEPtr  uint64
+	verusRCPtr  uint64
+	verusFailed bool
+	verusErr    error
 
 	smCount    int
 	occBlocks  int
@@ -643,6 +667,7 @@ func cudaInit(device int) (*cudaState, error) {
 	}
 	gpuArgon2ReadyOn.Store(true)
 	gpuAstroBWTReadyOn.Store(true)
+	gpuVerusReadyOn.Store(true)
 	loggo.Info("CUDA GPU ready: %s", st.info())
 	return st, nil
 }
@@ -889,9 +914,18 @@ func (st *cudaState) freeCN() {
 	}
 	st.cnRandSet = false
 	st.cnHost = nil
+	if st.verusTEPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.verusTEPtr))
+		st.verusTEPtr = 0
+	}
+	if st.verusRCPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.verusRCPtr))
+		st.verusRCPtr = 0
+	}
 	gpuCNReadyOn.Store(false)
 	gpuArgon2ReadyOn.Store(false)
 	gpuAstroBWTReadyOn.Store(false)
+	gpuVerusReadyOn.Store(false)
 }
 
 func (st *cudaState) destroy() {
@@ -1552,6 +1586,171 @@ func gpuAstroBWTBatchHash(blob []byte, count int, nonceOffset int, out []byte) b
 		st.astroErr = err
 		gpuAstroBWTReadyOn.Store(false)
 		loggo.Warn("CUDA AstroBWT disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+// gpuVerusReady reports whether the VerusHash CUDA kernel can be used.
+func gpuVerusReady() bool { return gpuVerusReadyOn.Load() }
+
+// verusScratchPerHash is VH_SCRATCH_BYTES from verushash_cuda.cu: the 8832-byte
+// CLHash key plus 640 bytes of keyed Haraka round constants per hash.
+const verusScratchPerHash = 9472
+
+func verusBatchForMem(freeMiB uint64) int {
+	for _, batch := range []int{4096, 2048, 1024, 512, 256} {
+		needMiB := (uint64(batch)*verusScratchPerHash + (1 << 20) - 1) >> 20
+		if freeMiB >= needMiB+1024 {
+			return batch
+		}
+	}
+	return 0
+}
+
+// gpuVerusBatch returns the nonce count per GPU batch for VerusHash, sized so
+// the per-hash key workspaces fit next to a 1 GiB safety margin.
+func gpuVerusBatch() int {
+	if !gpuVerusReadyOn.Load() {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return verusBatchForMem(freeMiB)
+}
+
+func (st *cudaState) loadVerusModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, verushashSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA VerusHash NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = verushashPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load VerusHash CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("verushash_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel verushash_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	tab := cnBuildTables()[:1024]
+	var te C.ulonglong
+	if code := int(C.cuda_mem_alloc(&te, C.ulonglong(len(tab)*4))); code != 0 {
+		return cudaErr("cuMemAlloc verushash tables", code)
+	}
+	if code := int(C.cuda_memcpy_htod(te, unsafe.Pointer(&tab[0]), C.ulonglong(len(tab)*4))); code != 0 {
+		C.cuda_mem_free(te)
+		return cudaErr("cuMemcpyHtoD verushash tables", code)
+	}
+	rc := make([]byte, 0, len(harakaRC)*16)
+	for i := range harakaRC {
+		rc = append(rc, harakaRC[i][:]...)
+	}
+	var rcp C.ulonglong
+	if code := int(C.cuda_mem_alloc(&rcp, C.ulonglong(len(rc)))); code != 0 {
+		C.cuda_mem_free(te)
+		return cudaErr("cuMemAlloc verushash rc", code)
+	}
+	if code := int(C.cuda_memcpy_htod(rcp, unsafe.Pointer(&rc[0]), C.ulonglong(len(rc)))); code != 0 {
+		C.cuda_mem_free(te)
+		C.cuda_mem_free(rcp)
+		return cudaErr("cuMemcpyHtoD verushash rc", code)
+	}
+	st.verusModule = module
+	st.fnVerus = fn
+	st.verusSource = source
+	st.verusTEPtr = uint64(te)
+	st.verusRCPtr = uint64(rcp)
+	return nil
+}
+
+func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("verushash blob length %d out of range", len(blob))
+	}
+	batch := verusBatchForMem(st.freeMiB)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("verushash batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("verushash output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnVerus == nil {
+		if err := st.loadVerusModule(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureScratch(uint64(count) * verusScratchPerHash); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD verushash blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("verushash nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	const block = 64
+	grid := (count + block - 1) / block
+	if code := int(C.cuda_launch_verushash(st.fnVerus, C.uint(grid), C.uint(block),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.ulonglong(st.verusTEPtr), C.ulonglong(st.verusRCPtr),
+		C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel verushash_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize verushash_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH verushash out", code)
+	}
+	return nil
+}
+
+func gpuVerusBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuVerusReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.verusFailed {
+		return false
+	}
+	if err := st.verusHashBatch(blob, count, nonceOffset, out); err != nil {
+		st.verusFailed = true
+		st.verusErr = err
+		gpuVerusReadyOn.Store(false)
+		loggo.Warn("CUDA VerusHash disabled: %v (falling back to CPU)", err)
 		return false
 	}
 	return true

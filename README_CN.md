@@ -18,7 +18,7 @@
 - Kryptokrona 的共识算法是 CryptoNight Lite v1，用 `-algo cn-lite/1` 即可
 - 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS；另实现 Bitcoin Stratum（`-protocol bitcoin`）的订阅/授权/任务/提交，支持 `gr`、`kawpow/rvn`、yescrypt 系列与 yespower 系列；Verus 池走 `-protocol verus`，任务比普通 Bitcoin Stratum 多出 sapling root 与 solution 两个头部字段
 - RandomX 默认使用 256 MiB cache 和约 2 GiB dataset；`-rx-light` 跳过 dataset，速度会明显变慢
-- 可选的 CUDA 后端，用 `cuda` 构建标签隔离（cgo + NVIDIA 驱动；内核在运行时用 NVRTC 编译，找不到 NVRTC 时回退到内嵌的 compute_61 PTX），覆盖 `kawpow/rvn`、全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）、三个 Argon2 算法以及 `astrobwt`；默认构建仍是纯 Go。RandomX、yespower/yescrypt、GhostRider 核心哈希与 VerusHash 仍在 CPU 上计算
+- 可选的 CUDA 后端，用 `cuda` 构建标签隔离（cgo + NVIDIA 驱动；内核在运行时用 NVRTC 编译，找不到 NVRTC 时回退到内嵌的 compute_61 PTX），覆盖 `kawpow/rvn`、全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）、三个 Argon2 算法、`astrobwt` 以及 `verushash`；默认构建仍是纯 Go。RandomX、yespower/yescrypt 与 GhostRider 核心哈希仍在 CPU 上计算
 - 矿池下发尚未实现的算法时直接拒绝任务，不会用错误哈希去提交
 
 ## 编译
@@ -27,13 +27,13 @@
 go build
 ```
 
-可选的 CUDA 构建（KawPow 与全部 CryptoNight 变体）：
+可选的 CUDA 构建（KawPow、CryptoNight、Argon2、AstroBWT 与 VerusHash）：
 
 ```
 go build -tags cuda
 ```
 
-CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），按空闲显存选择批大小（2 的幂 256–4096），8 GB 显卡对 2 MiB 变体取 2048、对 4 MiB 的 `cn-heavy/*` 取 1024（都约 4 GiB）。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
+CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），按空闲显存选择批大小（2 的幂 256–4096），8 GB 显卡对 2 MiB 变体取 2048、对 4 MiB 的 `cn-heavy/*` 取 1024（都约 4 GiB）。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。VerusHash 每个哈希保留 9472 字节 key 工作区（8832 字节 CLHash key 加 640 字节 keyed 轮常量），8 GB 显卡上最多 4096 个哈希一批（约 37 MiB）；在没有硬件 AES 的显卡上使用软件 AES T 表与 CLMUL。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
 
 交叉编译各平台并打包：
 
@@ -150,7 +150,7 @@ mining.submit: [user, job_id, ntime, extranonce2, extra]
 version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
 ```
 
-所有哈希和数值字段都已按头部字节序给出，32 字节 nonce 由 subscribe 返回的 extranonce1（4 字节）与矿工自己的 extranonce2（28 字节）拼成，所以任务的计数器从偏移 112 开始，一个任务覆盖 2^32 个哈希。份额比较按小端 256 位整数，因此实现里只比较摘要的高 64 位。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1。`-type benchmark -algo verushash` 在本机单线程约 6000 H/s，所以这是以正确性为先的实现，不追求速度。
+所有哈希和数值字段都已按头部字节序给出，32 字节 nonce 由 subscribe 返回的 extranonce1（4 字节）与矿工自己的 extranonce2（28 字节）拼成，所以任务的计数器从偏移 112 开始，一个任务覆盖 2^32 个哈希。份额比较按小端 256 位整数，因此实现里只比较摘要的高 64 位。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1。`-type benchmark -algo verushash` 在本机单线程约 6000 H/s，所以这是以正确性为先的实现，不追求速度。使用 `cuda` 构建并开启 `-gpu` 时，VerusHash 在 GPU 上批量计算，结果与 CPU 逐位一致（GTX 1070 配内嵌 compute_61 PTX 约 2 万 H/s）。
 
 注意：用 Verus 主网区块 2000000（explorer.verus.io `/api/rawblock`）核对过区块哈希：140 字节头部后接带 CompactSize 前缀的 `nSolution`（`fd 40 05` + 1344 字节）能精确复现区块哈希并通过 target，不带前缀的直接拼接则不能（见 `hash/verus_realblock_test.go`）。当前主网的 solution 描述符版本是 9，节点会因此选择 VerusHash V2_3；本包只实现了 V2_2，与该区块及矿池时代的 solution 一致。矿池路径仍然按“头部 + 矿池尾部 `extra`”直接拼接哈希，而 pool.verus.io 当前的 `extra` 是 281 字节、描述符版本 9；活池上的份额接受尚未观察到，因此 `verushash` 的矿池挖矿仍按未验证对待。
 
