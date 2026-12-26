@@ -77,6 +77,8 @@ Only the keys present in the file are applied, and a flag given on the command l
 
 A pool is abandoned after three consecutive failures, where a failure is a failed dial/login or a rejected share; an accepted share resets the streak, so a pool that rejects everything is dropped even though the socket stays open. Retries back off exponentially from 1s to 60s, and the delay drops back to 1s once a connection has stayed up for 30s, so a pool restart does not leave the miner waiting a minute. The log says which case happened: `pool closed the connection` means the remote end hung up, `network error: ...` means the dial or the socket failed.
 
+A pool that keeps the socket open but sends no job or target update for 120 seconds is dropped by a watchdog and redialled through the same loop, so the workers do not keep hashing a stale job when a pool hangs. Three such drops in a row count as failures and move on to the next server.
+
 ### Monero (RandomX)
 
 ```
@@ -137,9 +139,9 @@ The hashed header is 140 bytes plus the pool's trailing payload:
 version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
 ```
 
-All hashes and the numeric fields already arrive in header byte order, and the 32-byte nonce is `extranonce1` (4 bytes, from subscribe) followed by `extranonce2` (28 bytes, swept by the miner), so the job's counter sits at offset 112 and a job covers 2^32 hashes. Shares are compared against the target as a little-endian 256-bit number, which is why the miner only weighs the top 64 bits of the digest. Unlike CryptoNote pools there is no blob with a variable nonce offset, and unlike plain Bitcoin Stratum the difficulty factor is 1. `-type benchmark -algo verushash` reports roughly 2300 H/s per thread here, so this is a correctness-first implementation rather than a competitive one.
+All hashes and the numeric fields already arrive in header byte order, and the 32-byte nonce is `extranonce1` (4 bytes, from subscribe) followed by `extranonce2` (28 bytes, swept by the miner), so the job's counter sits at offset 112 and a job covers 2^32 hashes. Shares are compared against the target as a little-endian 256-bit number, which is why the miner only weighs the top 64 bits of the digest. Unlike CryptoNote pools there is no blob with a variable nonce offset, and unlike plain Bitcoin Stratum the difficulty factor is 1. `-type benchmark -algo verushash` reports roughly 6000 H/s per thread here, so this is a correctness-first implementation rather than a competitive one.
 
-Caveat: the daemon serialises `nSolution` with a compact-size length prefix before hashing, while the pool software the live pool is based on hashes header and payload back to back. This miner follows the pool, since the pool is what accepts or rejects shares; mining directly against a Verus daemon would need the prefixed form.
+Caveat: block hashing was checked against Verus mainnet block 2000000 (from explorer.verus.io `/api/rawblock`). Hashing the 140-byte header followed by `nSolution` as a CompactSize-prefixed vector (`fd 40 05` + 1344 bytes) reproduces the block hash and meets its target, while the back-to-back form does not (see `hash/verus_realblock_test.go`). Current mainnet solutions carry descriptor version 9, which makes the daemon select VerusHash V2_3; this package implements V2_2, which matches that block and the pool-era solutions. The pool path still hashes the header plus the pool's trailing `extra` back to back, and pool.verus.io's `extra` is currently 281 bytes with descriptor version 9; share acceptance on the live pool has not been observed yet, so treat pool mining of `verushash` as unverified.
 
 ### Solo mining (Monero daemon)
 
@@ -150,6 +152,8 @@ Caveat: the daemon serialises `nSolution` with a compact-size length prefix befo
 In solo mode there is no pool: `-server` is the daemon's JSON-RPC endpoint, and the miner calls `get_block_template` with the wallet from `-user`, so the coinbase pays that wallet directly. Every 30 seconds, and whenever the daemon returns a different block template, the miner refreshes the job and restarts the nonce search; a solved block is sent back with `submit_block` instead of a share. The nonce lives at offset 39 of the 76-byte hashing blob (major/minor, 5-byte timestamp varint, 32-byte prev hash, 4-byte nonce, 32-byte merkle root), the same offset the template blob uses when the found nonce is written back.
 
 Monero mainnet difficulty is around 3x10^11, so a CPU miner will not find a block; use this against a test chain or a daemon you control. A daemon behind HTTP basic auth works by putting the credentials in `-server`, for example `http://user:pass@127.0.0.1:18081`; keep the RPC port on localhost or behind a proxy.
+
+Solo mode also takes several daemons (`-server a,b` or the flag repeated). The first reachable node is used; a failed RPC call rotates to the next node and retries, and the node that answered stays selected.
 
 ### NiceHash
 

@@ -70,10 +70,7 @@ func NewMiner(servers []string, algo string, usrname string, password string, th
 	m.stat = &Stat{}
 
 	if protocol == "solo" {
-		if len(servers) > 1 {
-			loggo.Warn("Solo mode uses the first server only, ignoring %v", servers[1:])
-		}
-		p, err := NewSolo(servers[0], al, usrname, m.jobs, m.stat)
+		p, err := NewSolo(servers, al, usrname, m.jobs, m.stat)
 		if err != nil {
 			return nil, err
 		}

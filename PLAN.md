@@ -18,7 +18,7 @@
 
 ## 现状
 
-阶段 0 提交 `2dcec3d`；阶段 0–13 全部完成。阶段 10 之后的三个收尾阶段（稳定性、solo/NiceHash、工程与文档）在 `plan/iteration-2-perf` 分支上完成。
+阶段 0 提交 `2dcec3d`；阶段 0–14 全部完成。阶段 10–13 在 `plan/iteration-2-perf` 分支完成并合入 `master`（PR #7），阶段 14 在 `plan/iteration-3-robustness` 分支完成。
 
 当前能计算的算法：
 
@@ -542,6 +542,27 @@ NiceHash：
 - 新增 `-config`：JSON 文件，键与命令行参数一一对应，只应用文件里出现的键，命令行始终优先；`server` 接受字符串或数组；未知键报错。没有实现 YAML：为一组键引入新的解析库不划算，文档写明只支持 JSON。
 - 新增“任务长度限制”文档：blob 上限 4096 字节、seed 32 字节、各协议 nonce 偏移（39、73、76、32、112）与三种 target 形式。
 
+## 阶段 14：协议健壮性补齐
+
+要做的事：
+
+- 矿池无任务看门狗：登录后超过 120 秒没有 `job` 或 target 更新就主动断开重连，避免矿池挂死时继续算陈旧任务。
+- solo 多节点 failover：`-server` 给多个节点，某个节点 RPC 失败时切到下一个。
+- Verus `nSolution` 前缀的真实区块校验：用真实区块的哈希与 target 对比“带 CompactSize 前缀”和“直接拼接”两种拼法。
+
+验收：
+
+- 假矿池登录后不发任务，看门狗在阈值内断开并连回来；持续有任务时不会误触发。
+- 两个假节点时第一个返回 500 后切到第二个。
+- 用真实区块锁定 Verus 区块哈希布局，并写进测试。
+
+### 阶段 14 进展
+
+- 看门狗：`Failover` 记录最后一次 `job` 或 target 更新的时间（`poolHooks.onJob`，由 `Stratum.parseJob` 与 `BStratum.handle` 在成功处理后回调），每 `timeout/4` 检查一次，超过 120 秒（`failoverNoJobTimeout`）就关闭当前连接并按普通失败重连；连续 3 次无任务断开同样会切换矿池，即使单次连接存活超过 30 秒。测试 `TestFailoverReconnectsWhenPoolGoesSilent` 用 80ms 阈值验证“持续有任务不重连、停发后断开重拨”。
+- solo 多节点：`NewSolo` 接受节点列表，`call` 在当前节点失败时按顺序轮转到下一个节点并重试一次调用，成功的节点保持为当前节点。测试 `TestSoloSkipsDeadNodeAtStartup`（第一个节点 500、启动时直接选中第二个）与 `TestSoloSwitchesNodeAfterFailure`（运行中第一个节点开始 500，刷新后切到第二个并提交区块）。
+- Verus 真实区块：explorer.verus.io 的 `/api/rawblock` 与 `/api/block` 能返回完整区块与 solution（`api.verus.services` 仍无 `getblock`）。取主网区块 2000000（solution 描述符版本 6，1344 字节）：`header(140) + fd 40 05 + solution(1344)` 的 VerusHash V2_2 结果与区块显示哈希 `000000000000e7d3…` 逐字节一致并通过 target `1b083611`；去掉前缀直接拼接的摘要既不相同也不满足 target。该布局已锁进 `hash/verus_realblock_test.go`。
+- 同一次核对发现两点需要后续处理：(1) 当前主网区块的 solution 描述符版本是 9，`verus_clhash.h` 里 `SOLUTION_VERUSHHASH_V2_3 = 9`，节点会选择 VerusHash V2_3，而本仓库只实现了 V2_2；(2) `pool.verus.io:9999` 当前 `mining.notify` 的 `extra` 是 281 字节、描述符版本 9（4 个 PBaaS 头），矿池路径仍按“头部 + extra 直接拼接 + V2_2”计算，活池份额接受仍未观察到。因此 `verushash` 矿池挖矿保留为未验证状态，后续要么补 V2_3 与矿池实际哈希布局，要么只用节点/solo 路径。
+
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
@@ -570,8 +591,9 @@ NiceHash：
 12. 阶段 11：稳定性与验收补齐。
 13. 阶段 12：协议扩展（solo / NiceHash）。
 14. 阶段 13：工程与文档收尾。
+15. 阶段 14：协议健壮性补齐（看门狗、solo 多节点、Verus 真实区块校验）。
 
-阶段 0–13 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–14 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -591,12 +613,12 @@ NiceHash：
 | 11 稳定性与验收补齐 | 完成 | 2026-12-25：`failover.go` 统一多池切换、退避（1s→60s，稳定 30s 复位）与连续拒份额换池；`-server` 支持逗号列表与重复；假矿池测试覆盖死池跳过、全挂后恢复、拒绝连击。`TestMinerStability` 完整 30 分钟（1802 秒）通过：60 个采样 goroutine 恒 13、堆 10.6–14.4 MB、31 个算力窗口 26.3–65.0 H/s 且后段均值高于前段、提交 117 个份额。Verus 与 GhostRider 活池「份额被接受」仍缺记录（当前难度需 2^26 / 2^33 次哈希，CPU 数小时量级），已在限制中记录。 |
 | 12 协议扩展 | 完成 | 2026-12-25：`-protocol solo` 直连 Monero 节点，`get_block_template` / `submit_block`，nonce 偏移 39，30 秒模板刷新，已对 `xmr-node.cakewallet.com:18081` 实测拿到高度 3833604 任务并随高度刷新；HTTP basic auth 支持并有假节点测试。Verus GBT 前缀因 `api.verus.services` 只开放 `getblocktemplate`、无 `getblock`，128 种布局组合无法落到 target，保留源码级结论。NiceHash `mining.set_extranonce` 订阅与轮转重建由假矿池测试覆盖；authorize 需真实账号，仅验证端口连通。 |
 | 13 工程与文档收尾 | 完成 | 2026-12-25：CI 增加 `go vet ./...` 与 `go test -race .`（主包）；修掉 worker 旧任务无 sleep 自旋与 `Stop()` 标志数据竞争（`-race` 抓到）；README 性能表按 10 个算法家族拆分并新增任务长度限制表；`-config` JSON 支持与测试。 |
+| 14 协议健壮性补齐 | 完成 | 2026-12-26：矿池无任务看门狗（120 秒无 job/target 断开重连，连续 3 次计为失败换池，测试 80ms 阈值验证）；solo 多节点 failover（启动跳过 500 节点、运行中失败切换并提交，均有假节点测试）；Verus 真实区块 2000000 校验：带 CompactSize 前缀的 `header+solution` 精确复现区块哈希并通过 target，不带前缀则不能，布局锁进 `hash/verus_realblock_test.go`。发现当前主网 solution 描述符版本 9 对应 VerusHash V2_3，本仓库仅 V2_2，矿池 `extra` 为 281 字节，矿池路径仍未验证。 |
 
-## 下一轮候选（阶段 14 起）
+## 下一轮候选（阶段 15 起）
 
 按价值排序，开工前先确认目标矿池或节点仍在运行：
 
 1. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
-2. 矿池无任务看门狗：现在只有套接字断开才重连。登录成功后如果长时间没有 `job` 或 `set_target`（例如超过 120 秒），也应主动断开重连，避免矿池挂死时继续算陈旧任务。验收：假矿池登录后不发任务，看门狗在阈值内断开并连回来。
-3. solo 多节点 failover：HTTP basic auth 已在阶段 12 补上（`http://user:pass@host:port`，假节点测试校验 Authorization 头）。剩下的是多个节点之间切换：验收为两个假节点时第一个返回 500 后切到第二个。
-4. Verus `nSolution` 前缀的真实区块校验：需要开放 `getblock`（或 `getblockheader`）且能返回非空 `solution` 的节点。`api.verus.services` 只开放 `getblocktemplate`，本轮已记录该限制；找到节点后用真实区块的 hash 对比两种拼法，替换当前的源码级结论。
+2. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
+3. 可选 CUDA 后端（需先确认有 NVIDIA 显卡）：`//go:build cuda` + cgo，动态加载驱动并用 NVRTC 运行时编译内核，只覆盖 KawPow、`cn/gpu`、`cn/ccx` 这类 GPU 算法，默认构建与 CI 矩阵不变。

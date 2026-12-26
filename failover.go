@@ -23,14 +23,20 @@ const (
 	// failoverMaxFails is the number of consecutive failures on one pool (dial
 	// errors or rejected shares) before the next server in the list is tried.
 	failoverMaxFails = 3
+	// failoverNoJobTimeout is how long a logged in pool may stay silent before
+	// the watchdog drops the connection. A pool that stops sending jobs while
+	// keeping the socket open would otherwise leave the workers on a stale job.
+	failoverNoJobTimeout = 120 * time.Second
 )
 
 // poolHooks lets Failover watch the client it currently owns. Clients report a
-// dead connection through onLost and every share verdict through
-// onShareResult, so a pool that rejects everything is replaced as well.
+// dead connection through onLost, every share verdict through onShareResult,
+// and every job or target update through onJob so the watchdog knows the pool
+// is still alive.
 type poolHooks struct {
 	onLost        func(error)
 	onShareResult func(bool)
+	onJob         func()
 }
 
 // splitServers splits a comma separated -server value into pool addresses.
@@ -78,17 +84,25 @@ type Failover struct {
 	// the reason the current pool has to go: the next loss event then switches
 	// servers instead of redialling the same one.
 	forceSwitch atomic.Bool
+	// lastJob is the unix nano time of the last job or target update on the
+	// current connection, refreshed on every connect.
+	lastJob atomic.Int64
+	// watchdog is set when the no-job watchdog drops the connection, so the
+	// supervisor can tell that loss apart from a network error.
+	watchdog atomic.Bool
+
+	noJobTimeout time.Duration
 }
 
 // NewFailover starts the reconnect loop. It returns without a live connection
 // when every server is down: the loop keeps retrying with exponential backoff
 // instead of killing the miner.
 func NewFailover(servers []string, create func(string, *poolHooks) (poolClient, error)) (*Failover, error) {
-	return newFailover(servers, create, reconnectMinDelay, reconnectMaxDelay)
+	return newFailover(servers, create, reconnectMinDelay, reconnectMaxDelay, failoverNoJobTimeout)
 }
 
 func newFailover(servers []string, create func(string, *poolHooks) (poolClient, error),
-	minDelay time.Duration, maxDelay time.Duration) (*Failover, error) {
+	minDelay time.Duration, maxDelay time.Duration, noJobTimeout time.Duration) (*Failover, error) {
 	if len(servers) == 0 {
 		return nil, errors.New("no pool server configured")
 	}
@@ -98,18 +112,23 @@ func newFailover(servers []string, create func(string, *poolHooks) (poolClient, 
 	if maxDelay < minDelay {
 		maxDelay = minDelay
 	}
+	if noJobTimeout <= 0 {
+		noJobTimeout = failoverNoJobTimeout
+	}
 
 	f := &Failover{
-		servers:  servers,
-		create:   create,
-		minDelay: minDelay,
-		maxDelay: maxDelay,
-		lost:     make(chan error, 1),
-		stop:     make(chan struct{}),
+		servers:      servers,
+		create:       create,
+		minDelay:     minDelay,
+		maxDelay:     maxDelay,
+		noJobTimeout: noJobTimeout,
+		lost:         make(chan error, 1),
+		stop:         make(chan struct{}),
 	}
 	f.hooks = &poolHooks{
 		onLost:        f.reportLost,
 		onShareResult: f.shareResult,
+		onJob:         f.markJob,
 	}
 
 	go f.supervise()
@@ -124,6 +143,14 @@ func (f *Failover) reportLost(err error) {
 	case f.lost <- err:
 	default:
 	}
+}
+
+func (f *Failover) markJob() {
+	f.lastJob.Store(time.Now().UnixNano())
+}
+
+func (f *Failover) jobStale() bool {
+	return time.Since(time.Unix(0, f.lastJob.Load())) > f.noJobTimeout
 }
 
 // shareResult drops the current pool after failoverMaxFails rejected shares in
@@ -187,6 +214,16 @@ func (f *Failover) currentName() string {
 func (f *Failover) supervise() {
 	defer common.CrashLog()
 
+	tick := f.noJobTimeout / 4
+	if tick < 10*time.Millisecond {
+		tick = 10 * time.Millisecond
+	}
+	if tick > 5*time.Second {
+		tick = 5 * time.Second
+	}
+	watchdog := time.NewTicker(tick)
+	defer watchdog.Stop()
+
 	idx := 0
 	fails := 0
 	delay := f.minDelay
@@ -197,25 +234,44 @@ func (f *Failover) supervise() {
 		p, err := f.create(server, f.hooks)
 		if err == nil {
 			f.setCurrent(p, server)
+			f.markJob()
 			loggo.Info("Failover mining on %v (%d server(s) configured)", server, len(f.servers))
-			select {
-			case err := <-f.lost:
-				f.clearCurrent()
-				loggo.Warn("Failover lost %v after %v: %v", server, time.Since(start).Round(time.Second), describeConnErr(err))
-				switch {
-				case f.forceSwitch.Swap(false):
-					// The rejection streak is already the evidence needed to move
-					// on, so this counts as a full round of failures.
-					fails = failoverMaxFails
-				case time.Since(start) >= failoverStableSession:
-					delay = f.minDelay
-					fails = 0
-				default:
-					fails++
+		connected:
+			for {
+				select {
+				case err := <-f.lost:
+					f.clearCurrent()
+					if f.watchdog.Swap(false) {
+						loggo.Warn("Failover %v sent no job for %v, reconnecting", server, f.noJobTimeout)
+						// A hung pool is a failure even though the connection itself
+						// lasted longer than failoverStableSession.
+						fails++
+					} else {
+						loggo.Warn("Failover lost %v after %v: %v", server, time.Since(start).Round(time.Second), describeConnErr(err))
+						switch {
+						case f.forceSwitch.Swap(false):
+							// The rejection streak is already the evidence needed to move
+							// on, so this counts as a full round of failures.
+							fails = failoverMaxFails
+						case time.Since(start) >= failoverStableSession:
+							delay = f.minDelay
+							fails = 0
+						default:
+							fails++
+						}
+					}
+					break connected
+				case <-watchdog.C:
+					if !f.jobStale() {
+						continue
+					}
+					loggo.Warn("Failover %v sent no job for %v, dropping connection", server, f.noJobTimeout)
+					f.watchdog.Store(true)
+					f.drop()
+				case <-f.stop:
+					f.clearCurrent()
+					return
 				}
-			case <-f.stop:
-				f.clearCurrent()
-				return
 			}
 		} else {
 			loggo.Error("Failover connect %v fail %v", server, err)

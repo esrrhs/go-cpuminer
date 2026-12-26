@@ -75,6 +75,8 @@ go build
 
 连续失败三次就放弃当前矿池。失败包括连接/登录失败和份额被拒绝；中间只要有一个份额被接受就重新计数，因此“连接还在但全部拒绝”的矿池同样会被换掉。重试间隔按指数退避，从 1s 起、上限 60s；连接稳定保持 30s 后退避回到 1s，避免矿池重启后要等一分钟才连上。日志会区分两种情况：`pool closed the connection` 表示对端主动断开，`network error: ...` 表示拨号或套接字出错。
 
+如果矿池保持连接但 120 秒内没有下发 job 或 target 更新，看门狗会主动断开并按同一套流程重连，避免矿池挂死时 worker 一直算陈旧任务。连续三次这样的断开同样计为失败，会切换到下一个矿池。
+
 ### Monero（RandomX）
 
 ```
@@ -135,9 +137,9 @@ mining.submit: [user, job_id, ntime, extranonce2, extra]
 version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
 ```
 
-所有哈希和数值字段都已按头部字节序给出，32 字节 nonce 由 subscribe 返回的 extranonce1（4 字节）与矿工自己的 extranonce2（28 字节）拼成，所以任务的计数器从偏移 112 开始，一个任务覆盖 2^32 个哈希。份额比较按小端 256 位整数，因此实现里只比较摘要的高 64 位。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1。`-type benchmark -algo verushash` 在本机单线程约 2300 H/s，所以这是以正确性为先的实现，不追求速度。
+所有哈希和数值字段都已按头部字节序给出，32 字节 nonce 由 subscribe 返回的 extranonce1（4 字节）与矿工自己的 extranonce2（28 字节）拼成，所以任务的计数器从偏移 112 开始，一个任务覆盖 2^32 个哈希。份额比较按小端 256 位整数，因此实现里只比较摘要的高 64 位。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1。`-type benchmark -algo verushash` 在本机单线程约 6000 H/s，所以这是以正确性为先的实现，不追求速度。
 
-注意：节点在哈希前会把 nSolution 按 compact-size 前缀序列化，而该矿池所用的池端软件是直接把头部与尾部拼接后哈希。本实现跟随矿池，因为接受或拒绝份额的是矿池；如果要直接对接 Verus 节点自带的 getblocktemplate，则需要带前缀的形式。
+注意：用 Verus 主网区块 2000000（explorer.verus.io `/api/rawblock`）核对过区块哈希：140 字节头部后接带 CompactSize 前缀的 `nSolution`（`fd 40 05` + 1344 字节）能精确复现区块哈希并通过 target，不带前缀的直接拼接则不能（见 `hash/verus_realblock_test.go`）。当前主网的 solution 描述符版本是 9，节点会因此选择 VerusHash V2_3；本包只实现了 V2_2，与该区块及矿池时代的 solution 一致。矿池路径仍然按“头部 + 矿池尾部 `extra`”直接拼接哈希，而 pool.verus.io 当前的 `extra` 是 281 字节、描述符版本 9；活池上的份额接受尚未观察到，因此 `verushash` 的矿池挖矿仍按未验证对待。
 
 ### solo 模式（直连门罗节点）
 
@@ -148,6 +150,8 @@ version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
 solo 模式没有矿池：`-server` 是节点的 JSON-RPC 地址，miner 用 `-user` 的钱包调用 `get_block_template`，coinbase 直接付给该钱包。每 30 秒以及节点返回的区块模板变化时都会刷新任务并重新开始 nonce 搜索；找到的区块用 `submit_block` 提交，而不是提交份额。哈希 blob 是 76 字节（major/minor、5 字节 varint 时间戳、32 字节前块哈希、4 字节 nonce、32 字节 merkle root），nonce 在偏移 39；写回找到的 nonce 时，模板 blob 用的也是同一偏移。
 
 门罗主网难度约 3x10^11，CPU 挖不到块，这个模式请配测试链或自己可控的节点使用。节点需要 HTTP basic auth 时，把凭据写在 `-server` 里即可，例如 `http://user:pass@127.0.0.1:18081`；RPC 端口请只监听本机或放在反向代理后面。
+
+solo 模式也支持多个节点（`-server a,b` 或重复写多次）：启动时选第一个可用的节点，某次 RPC 失败会切到下一个节点重试，成功的节点会保持为当前节点。
 
 ### NiceHash
 
