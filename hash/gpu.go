@@ -39,6 +39,9 @@ func GPUAlgo(algo string) bool {
 	if _, ok := yespowerVariants[algo]; ok {
 		return gpuYespowerReady()
 	}
+	if algo == grAlgo {
+		return gpuGhostRiderReady()
+	}
 	return false
 }
 
@@ -62,6 +65,9 @@ func GPUBatchSize(algo string) int {
 	}
 	if _, ok := yespowerVariants[algo]; ok {
 		return gpuYespowerBatch(algo)
+	}
+	if algo == grAlgo {
+		return gpuGhostRiderBatch()
 	}
 	return gpuCNBatchFor(algo)
 }
@@ -179,6 +185,25 @@ func (h *Hasher) SumMixBatch(blob []byte, algo string, height uint64, seed []byt
 			h.gpuOutBuf = h.gpuOutBuf[:total]
 		}
 		if !gpuYespowerBatchHash(blob, algo, count, nonceOffset, h.gpuOutBuf) {
+			return nil, nil, false
+		}
+		return h.gpuOutBuf[:total], nil, true
+	}
+
+	if algo == grAlgo {
+		if count > gpuGhostRiderBatch() || len(blob) != 80 {
+			return nil, nil, false
+		}
+		if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
+			return nil, nil, false
+		}
+		total := count * 32
+		if cap(h.gpuOutBuf) < total {
+			h.gpuOutBuf = make([]byte, total)
+		} else {
+			h.gpuOutBuf = h.gpuOutBuf[:total]
+		}
+		if !gpuGhostRiderBatchHash(blob, count, nonceOffset, h.gpuOutBuf) {
 			return nil, nil, false
 		}
 		return h.gpuOutBuf[:total], nil, true

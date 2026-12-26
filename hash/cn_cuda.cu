@@ -945,7 +945,7 @@ extern "C" __global__ void cn_variant_hash(const u8 *blob, u32 blobLen, int nonc
                                            u32 nonceBase, u32 count, u32 flags,
                                            u32 iterations, u32 mask, u32 memWords,
                                            const u32 *prog, const u32 *tables,
-                                           u64 *scratch, u64 *outStates) {
+                                           u64 *scratch, u64 *outStates, int perSlot) {
     __shared__ u32 s_tab[TAB_WORDS];
     for (int i = threadIdx.x; i < TAB_WORDS; i += blockDim.x) {
         s_tab[i] = tables[i];
@@ -955,9 +955,10 @@ extern "C" __global__ void cn_variant_hash(const u8 *blob, u32 blobLen, int nonc
     if (idx >= count) {
         return;
     }
+    const u8 *in = perSlot ? blob + (u64)idx * (u64)blobLen : blob;
 
     u64 st[25];
-    cn_keccak_state(st, blob, blobLen, nonceOffset, nonceBase, idx);
+    cn_keccak_state(st, in, blobLen, nonceOffset, nonceBase, idx);
     u64 *sp = scratch + (u64)idx * (u64)memWords;
 
     u64 tweak = 0;
@@ -967,7 +968,7 @@ extern "C" __global__ void cn_variant_hash(const u8 *blob, u32 blobLen, int nonc
             u32 pos = 35u + (u32)k;
             u8 b = 0;
             if (pos < blobLen) {
-                b = blob[pos];
+                b = in[pos];
                 if (nonceOffset >= 0 && pos >= (u32)nonceOffset && pos < (u32)nonceOffset + 4u) {
                     b = (u8)((nonceBase + idx) >> (8u * (pos - (u32)nonceOffset)));
                 }

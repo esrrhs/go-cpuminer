@@ -18,7 +18,7 @@
 - Kryptokrona 的共识算法是 CryptoNight Lite v1，用 `-algo cn-lite/1` 即可
 - 支持 Stratum 2.0 协议，可用明文 TCP 或 TLS；另实现 Bitcoin Stratum（`-protocol bitcoin`）的订阅/授权/任务/提交，支持 `gr`、`kawpow/rvn`、yescrypt 系列与 yespower 系列；Verus 池走 `-protocol verus`，任务比普通 Bitcoin Stratum 多出 sapling root 与 solution 两个头部字段
 - RandomX 默认使用 256 MiB cache 和约 2 GiB dataset；`-rx-light` 跳过 dataset，速度会明显变慢
-- 可选的 CUDA 后端，用 `cuda` 构建标签隔离（cgo + NVIDIA 驱动；内核在运行时用 NVRTC 编译，找不到 NVRTC 时回退到内嵌的 compute_61 PTX），覆盖 `kawpow/rvn`、全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）、三个 Argon2 算法、`astrobwt`、`verushash`、全部 yespower 变体与四个 yescrypt 变体；默认构建仍是纯 Go。RandomX 与 GhostRider 核心哈希仍在 CPU 上计算
+- 可选的 CUDA 后端，用 `cuda` 构建标签隔离（cgo + NVIDIA 驱动；内核在运行时用 NVRTC 编译，找不到 NVRTC 时回退到内嵌的 compute_61 PTX），覆盖 `kawpow/rvn`、全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）、三个 Argon2 算法、`astrobwt`、`verushash`、全部 yespower 变体、四个 yescrypt 变体以及 GhostRider（`gr`，含 15 个核心哈希与 6 个 CN 轮）；默认构建仍是纯 Go。RandomX 仍在 CPU 上计算
 - 矿池下发尚未实现的算法时直接拒绝任务，不会用错误哈希去提交
 
 ## 编译
@@ -27,13 +27,13 @@
 go build
 ```
 
-可选的 CUDA 构建（KawPow、CryptoNight、Argon2、AstroBWT、VerusHash 与 yespower/yescrypt）：
+可选的 CUDA 构建（KawPow、CryptoNight、Argon2、AstroBWT、VerusHash、yespower/yescrypt 与 GhostRider）：
 
 ```
 go build -tags cuda
 ```
 
-CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），按空闲显存选择批大小（2 的幂 256–4096），8 GB 显卡对 2 MiB 变体取 2048、对 4 MiB 的 `cn-heavy/*` 取 1024（都约 4 GiB）。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。VerusHash 每个哈希保留 9472 字节 key 工作区（8832 字节 CLHash key 加 640 字节 keyed 轮常量），8 GB 显卡上最多 4096 个哈希一批（约 37 MiB）；在没有硬件 AES 的显卡上使用软件 AES T 表与 CLMUL。yespower/yescrypt 每个哈希保留 S 盒片（yespower 0.5 为 8 KiB，yespower 1.0 为 96 KiB）、b/x 块以及 N*r*128 字节的 V 数组（2 MiB 到 16 MiB），批大小随空闲显存从 1024 递减（8 GB 显卡上 r=8/N=2048 取 1024，r=32/N=2048 与 r=16/N=4096 取 512，N=4096/r=32 取 256，并保留 1.5 GiB 余量）。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
+CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），按空闲显存选择批大小（2 的幂 256–4096），8 GB 显卡对 2 MiB 变体取 2048、对 4 MiB 的 `cn-heavy/*` 取 1024（都约 4 GiB）。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。VerusHash 每个哈希保留 9472 字节 key 工作区（8832 字节 CLHash key 加 640 字节 keyed 轮常量），8 GB 显卡上最多 4096 个哈希一批（约 37 MiB）；在没有硬件 AES 的显卡上使用软件 AES T 表与 CLMUL。yespower/yescrypt 每个哈希保留 S 盒片（yespower 0.5 为 8 KiB，yespower 1.0 为 96 KiB）、b/x 块以及 N*r*128 字节的 V 数组（2 MiB 到 16 MiB），批大小随空闲显存从 1024 递减（8 GB 显卡上 r=8/N=2048 取 1024，r=32/N=2048 与 r=16/N=4096 取 512，N=4096/r=32 取 256，并保留 1.5 GiB 余量）。GhostRider 每个哈希保留每轮 64 字节、共 18 轮的环形缓冲，并在三个 CN 轮中使用最大的 GhostRider CN 工作区（2 MiB），8 GB 显卡上最多 1024 个哈希一批（约 2 GiB）。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
 
 交叉编译各平台并打包：
 
@@ -296,7 +296,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 
 | 算法 | H/s | 说明 |
 | --- | ---: | --- |
-| `gr` | 36.4 | Raptoreum；可用矿池 pool.us.woolypooly.com:3110 |
+| `gr` | 36.4 | Raptoreum；可用矿池 pool.us.woolypooly.com:3110；CUDA 后端批 1024 约 474 H/s |
 
 #### VerusHash
 
@@ -332,7 +332,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | --- | ---: | --- |
 | `kawpow/rvn` | 48.4 | Ravencoin；CPU 回退路径，属于 GPU 算法 |
 
-用 `-tags cuda` 构建时，`kawpow/rvn` 与全部 CryptoNight 变体（经典、`cn/gpu`、`cn/ccx`、`cn/upx2`、`cn/gr-*`）改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0 下 KawPow 桌面有占用时约 0.83 MH/s、空闲时约 1.25 MH/s；CryptoNight 数值见 CryptoNight 各节）；要求见 Ravencoin 一节。同一构建也会在 GPU 上运行 Argon2、AstroBWT、VerusHash 与全部 yespower/yescrypt 变体：GTX 1070 配内嵌 PTX 时，`yespower-tide` 约 400 H/s、`yescryptr8` 约 347 H/s、`yespower` 约 100 H/s、`yescryptr16` 约 78 H/s、`yespower-wavi` 约 24.5 H/s（批大小 256–1024），约为表中 CPU 单线程数值的 2.4–4.6 倍；单哈希延迟较高，因为每个线程都在显存中访问自己的 S 盒与 V 数组，GPU 路径依赖批并行。
+用 `-tags cuda` 构建时，`kawpow/rvn` 与全部 CryptoNight 变体（经典、`cn/gpu`、`cn/ccx`、`cn/upx2`、`cn/gr-*`）改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0 下 KawPow 桌面有占用时约 0.83 MH/s、空闲时约 1.25 MH/s；CryptoNight 数值见 CryptoNight 各节）；要求见 Ravencoin 一节。同一构建也会在 GPU 上运行 Argon2、AstroBWT、VerusHash、GhostRider 与全部 yespower/yescrypt 变体：GTX 1070 配内嵌 PTX 时，`gr` 批 1024 约 474 H/s（CPU 36.4 H/s，约 13 倍），`yespower-tide` 约 400 H/s、`yescryptr8` 约 347 H/s、`yespower` 约 100 H/s、`yescryptr16` 约 78 H/s、`yespower-wavi` 约 24.5 H/s（批大小 256–1024），约为表中 CPU 单线程数值的 2.4–4.6 倍；单哈希延迟较高，因为每个线程都在显存中访问自己的 S 盒与 V 数组（GhostRider 单哈希约 0.67 秒），GPU 路径依赖批并行。GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒。
 
 `verushash` 在把 Haraka 的 AES 轮换成 T 表之后从约 2730 H/s 提升到 6000 H/s 以上；`yescryptr16` 这一类内存困难的算法受标量吞吐限制，`pwxform` 占了七成以上时间，再往上需要 SIMD。
 

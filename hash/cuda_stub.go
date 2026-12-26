@@ -87,3 +87,15 @@ func gpuYespowerBatch(algo string) int {
 func gpuYespowerBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
 	return false
 }
+
+func gpuGhostRiderReady() bool {
+	return false
+}
+
+func gpuGhostRiderBatch() int {
+	return 0
+}
+
+func gpuGhostRiderBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	return false
+}

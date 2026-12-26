@@ -706,6 +706,25 @@ NiceHash：
 - 实测（GTX 1070，内嵌 PTX）：`yespower-tide` 批 1024 约 400 H/s（CPU 91 H/s）、`yescryptr8` 批 1024 约 347 H/s（CPU 76 H/s）、`yespower` 批 512 约 100 H/s（CPU 25 H/s）、`yescryptr16` 批 512 约 78 H/s（CPU 18 H/s）、`yespower-wavi` 批 256 约 24.5 H/s（CPU 10.3 H/s）；单线程单哈希延迟 0.4–4.4 秒，依赖批并行。
 - 限制：RandomX、GhostRider 核心哈希仍为 CPU 实现；yespower 1.0 的 96 KiB S 盒与 V 数组放在显存中，延迟较高，GPU 相对 CPU 只有约 2.4–4.6 倍。
 
+## 阶段 22：CUDA 支持 GhostRider
+
+要做的事：
+
+- 新增 `hash/ghostrider_cuda.cu` 与 compute_61 内嵌 PTX：逐位移植 GhostRider 的 15 个核心哈希（Blake-512、BMW-512、Groestl-512、JH-512、Keccak-512、Skein-512、Luffa-512、CubeHash-512、Shavite-512、SIMD-512、Echo-512、Hamsi-512、Fugue-512、Shabal-512、Whirlpool），输入只需一次性 64/80 字节；核心哈希在设备端以 `ghostrider_core` 内核按每批 5 个连续核心轮执行（阶段 0/1/2 分别处理轮 0–4、6–10、12–16），选择表由 `grSelect(prev)` 打包成 64 位内核参数。
+- 三个 CryptoNight 轮（轮 5/11/17）复用通用 CN 内核：给 `cn_variant_hash` 增加 `perSlot` 参数，让每线程读取自己的 64 字节输入；在 64 KiB×18 的环形缓冲上按 `ring[slot][idx][64]` 布局存放 18 轮结果，CN 轮由主机完成 `cnFinalHash` 后写回环形缓冲；批次 1024（2 GiB CN 工作区 + 约 1 MiB 环形缓冲）。
+- 模块惰性加载，失败回退 CPU；`GPUAlgo`、`GPUBatchSize`、`SumMixBatch` 与单哈希 `Sum` 接入 `gr`；`cn_variant_hash` 既有调用传 `perSlot=0`，并重新生成 `cn_cuda.ptx`。
+
+验收：
+
+- `gr` 的两个参考头（异或等于 xmrig GHOSTRIDER_RTM 参考值）与 4 个批内 nonce 与 CPU 逐位一致，NVRTC 与内嵌 PTX 两条路径都通过。
+- 既有 CryptoNight 测试在加入 `perSlot` 参数后仍全部通过；`go build ./...`、`go vet ./...`、`go test ./...` 与 `go test -tags cuda ./...` 全部通过。
+
+### 阶段 22 进展
+
+- 内核：`hash/ghostrider_cuda.cu`（约 3.5 MiB compute_61 PTX）包含 15 个核心哈希的一次性实现与 `ghostrider_core` 内核；`hash/cn_cuda.cu` 增加 `perSlot` 输入模式并重新生成 PTX；`hash/cuda.go` 增加 GhostRider 模块加载、环形缓冲、CN 单轮驱动与批大小选择。
+- 测试：`hash/cuda_ghostrider_test.go` 验证两个参考头的单哈希（并核对异或参考值）与 4 个批内 nonce；NVRTC 与内嵌 PTX 均通过。GTX 1070 内嵌 PTX 批 1024 约 474 H/s（CPU 36.4 H/s，约 13 倍），单哈希约 0.67 秒。
+- 限制：RandomX 仍为 CPU 实现；GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒，单哈希延迟依赖批并行。
+
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
@@ -742,8 +761,9 @@ NiceHash：
 20. 阶段 19：CUDA 支持 AstroBWT。
 21. 阶段 20：CUDA 支持 VerusHash。
 22. 阶段 21：CUDA 支持 yespower / yescrypt。
+23. 阶段 22：CUDA 支持 GhostRider。
 
-阶段 0–21 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–22 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -771,12 +791,13 @@ NiceHash：
 | 19 CUDA AstroBWT | 完成 | 2026-12-26：新增 `hash/astrobwt_cuda.cu` + 内嵌 compute_61 PTX（约 300 KiB），每哈希一个 32 线程 block，内核内完成 SHA3-256、Salsa20 与稳定 8 位 LSD 基数排序（等价于 CPU 计数排序加插入排序），工作区约 10.3 MiB，批上限 512；NVRTC 与内嵌 PTX 两条路径的官方向量与批内 nonce 均与 CPU 逐位一致，吞吐低于 CPU，定位为卸载路径。 |
 | 20 CUDA VerusHash | 完成 | 2026-12-26：新增 `hash/verushash_cuda.cu` + 内嵌 compute_61 PTX（约 330 KiB），逐位移植 Haraka-512/256、软件 CLMUL/mulhrs/shuffle、AES 轮（复用 CN 的 Rijndael T 表）与 CLHash sv2_2 八个分支；每线程 9472 字节 key 工作区，批上限 4096；4 条官方向量与 128 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致，GTX 1070 约 2 万 H/s。 |
 | 21 CUDA yespower/yescrypt | 完成 | 2026-12-26：新增 `hash/yespower_cuda.cu` + 内嵌 compute_61 PTX（约 1.4 MiB），逐位移植 SHA-256、PBKDF2、pwxform、Salsa20 与 smix1/smix2；每线程显存工作区含 S 盒片、b/x 块与 V 数组，批大小 256–1024；12 个变体的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；GTX 1070 吞吐为 CPU 的约 2.4–4.6 倍（`yespower-tide` 约 400 H/s）。 |
+| 22 CUDA GhostRider | 完成 | 2026-12-26：新增 `hash/ghostrider_cuda.cu` + 内嵌 compute_61 PTX（约 3.5 MiB），移植 15 个核心哈希并新增 `ghostrider_core` 内核；通用 CN 内核增加 `perSlot` 输入模式，环形缓冲衔接 3 个 CN 轮与 3 组核心轮；两个参考头与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致，GTX 1070 批 1024 约 474 H/s（CPU 36.4 H/s）。 |
 
-## 下一轮候选（阶段 22 起）
+## 下一轮候选（阶段 23 起）
 
 按价值排序，开工前先确认目标矿池或节点仍在运行：
 
-1. CUDA 支持剩余算法：GhostRider 15 个核心哈希、RandomX 5 个变体；每个家族单独成阶段，要求 GPU 与 CPU 逐位一致。
+1. CUDA 支持剩余算法：RandomX 5 个变体；单独成阶段，要求 GPU 与 CPU 逐位一致。
 2. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
 3. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
 4. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。

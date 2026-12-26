@@ -136,6 +136,11 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return astrobwtSum(blob)
 	}
 	if algo == grAlgo {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return h.ghostRiderSum(blob)
 	}
 	if algo == kawpowAlgo {
