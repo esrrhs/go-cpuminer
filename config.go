@@ -24,6 +24,8 @@ type fileConfig struct {
 	TLS           *bool           `json:"tls"`
 	TLSSkipVerify *bool           `json:"tls-skip-verify"`
 	RXLight       *bool           `json:"rx-light"`
+	GPU           *bool           `json:"gpu"`
+	GPUDevice     *int            `json:"gpu-device"`
 	NoLog         *int            `json:"nolog"`
 	NoPrint       *int            `json:"noprint"`
 	LogLevel      *string         `json:"loglevel"`
@@ -96,6 +98,8 @@ func applyConfigFile(fs *flag.FlagSet, path string) error {
 		setBool("tls", cfg.TLS),
 		setBool("tls-skip-verify", cfg.TLSSkipVerify),
 		setBool("rx-light", cfg.RXLight),
+		setBool("gpu", cfg.GPU),
+		setInt("gpu-device", cfg.GPUDevice),
 		setInt("nolog", cfg.NoLog),
 		setInt("noprint", cfg.NoPrint),
 		setStr("loglevel", cfg.LogLevel),

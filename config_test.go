@@ -25,7 +25,9 @@ func TestApplyConfigFile(t *testing.T) {
 		"thread": 4,
 		"tls": true,
 		"loglevel": "debug",
-		"protocol": "solo"
+		"protocol": "solo",
+		"gpu": true,
+		"gpu-device": 1
 	}`)
 
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
@@ -50,6 +52,9 @@ func TestApplyConfigFile(t *testing.T) {
 	}
 	if !*opts.tlsOn {
 		t.Fatal("tls from config not applied")
+	}
+	if !*opts.gpu || *opts.gpuDevice != 1 {
+		t.Fatalf("gpu config not applied: gpu=%v device=%v", *opts.gpu, *opts.gpuDevice)
 	}
 	if want := []string{"pool-a:1111", "pool-b:2222"}; !reflect.DeepEqual(opts.servers.servers, want) {
 		t.Fatalf("servers = %v, want %v", opts.servers.servers, want)

@@ -47,6 +47,8 @@ type flagValues struct {
 	servers                                *serverFlags
 	thread                                 *int
 	tlsOn, tlsSkipVerify, rxLight          *bool
+	gpu                                    *bool
+	gpuDevice                              *int
 	config                                 *string
 	nolog, noprint                         *int
 	loglevel                               *string
@@ -67,6 +69,8 @@ func registerFlags(fs *flag.FlagSet) *flagValues {
 	v.tlsOn = fs.Bool("tls", false, "connect to the pool with TLS")
 	v.tlsSkipVerify = fs.Bool("tls-skip-verify", false, "skip TLS certificate verification")
 	v.rxLight = fs.Bool("rx-light", false, "use RandomX light mode instead of the full dataset")
+	v.gpu = fs.Bool("gpu", hash.GPUDefault(), "enable CUDA GPU hashing for supported algorithms (cuda build defaults to on)")
+	v.gpuDevice = fs.Int("gpu-device", 0, "CUDA device index")
 	v.config = fs.String("config", "", "JSON config file; command line flags take precedence")
 
 	v.nolog = fs.Int("nolog", 0, "write log file")
@@ -111,6 +115,14 @@ func main() {
 	loggo.Info("start... (%s)", GetVersionInfo())
 
 	hash.SetRandomXLight(*opts.rxLight)
+
+	if *opts.gpu {
+		if err := hash.SetGPU(true, *opts.gpuDevice); err != nil {
+			loggo.Warn("CUDA GPU unavailable, hashing on CPU: %v", err)
+		} else if hash.GPUAvailable() && *opts.thread > 1 {
+			loggo.Info("CUDA GPU is enabled; workers share one GPU and -thread 1 is usually fastest")
+		}
+	}
 
 	if *opts.profile > 0 {
 		go http.ListenAndServe("0.0.0.0:"+strconv.Itoa(*opts.profile), nil)

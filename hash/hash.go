@@ -17,6 +17,8 @@ type Hasher struct {
 	rxEntry *rxEntry
 	rxVM    *randomx.VM
 	rxKey   string
+
+	gpuOutBuf []byte
 }
 
 func New() *Hasher {
@@ -127,6 +129,11 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return h.ghostRiderSum(blob)
 	}
 	if algo == kawpowAlgo {
+		if GPUAvailable() {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1); ok {
+				return out
+			}
+		}
 		return kawpowSum(blob, height)
 	}
 	if algo == verusHashAlgo {
@@ -151,6 +158,11 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 // reports one (the mix hash); every other algorithm returns a nil mix.
 func (h *Hasher) SumMix(blob []byte, algo string, height uint64, seed []byte) ([]byte, []byte) {
 	if algo == kawpowAlgo {
+		if GPUAvailable() {
+			if out, mix, ok := h.SumMixBatch(blob, algo, height, seed, 1); ok {
+				return out, mix
+			}
+		}
 		return kawpowSumMix(blob, height)
 	}
 	return h.Sum(blob, algo, height, seed), nil

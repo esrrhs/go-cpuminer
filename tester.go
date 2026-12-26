@@ -68,9 +68,45 @@ func (t *Tester) Run() {
 
 	for !t.exit.Load() {
 		job := wj.currentJob()
-		currentJobNonces := wj.nonce0()
-
 		algo := job.algorithm.supportAlgoName()
+
+		if batch := hash.GPUBatchSize(algo); batch > 0 && job.size >= 40 {
+			n0 := wj.nonce0()
+			n1 := wj.nonce1()
+			hashes, mixes, ok := cy.SumMixBatch(wj.blob()[:job.size], algo, job.height, hash.TestKey, batch)
+			if ok {
+				for i := 0; i < batch; i++ {
+					if !wj.nextRound(kReserveCount, 1) {
+						return
+					}
+					if t.exit.Load() {
+						return
+					}
+					sum := hashes[i*32 : (i+1)*32]
+					if binary.LittleEndian.Uint64(sum[24:]) < job.target {
+						nonce := uint64(n0+uint32(i)) | uint64(n1)<<32
+						found := append([]byte(nil), wj.blob()[:job.size]...)
+						binary.LittleEndian.PutUint64(found[job.nonceOffset():], nonce)
+						loggo.Warn("Tester find hash Algo=%v Nonce=%v Blob=%v Hash=%v Mix=%v Value=%v Target=%v",
+							algo, nonce, hex.EncodeToString(found),
+							hex.EncodeToString(sum), hex.EncodeToString(mixes[i*32:(i+1)*32]),
+							binary.LittleEndian.Uint64(sum[24:]), job.target)
+						done++
+					}
+					atomic.AddUint32(&n, 1)
+				}
+				elapse := time.Now().Sub(start)
+				if elapse > time.Minute {
+					start = time.Now()
+					speed := float32(n) / float32(elapse/time.Second)
+					n = 0
+					loggo.Info("Tester Algo=%v Nonces=%v HashSpeed=%v/s Done=%v", algo, wj.nonce0(), speed, done)
+				}
+				continue
+			}
+		}
+
+		currentJobNonces := wj.nonce0()
 		sum := cy.Sum(wj.blob()[0:job.size], algo, job.height, hash.TestKey)
 
 		if !wj.nextRound(kReserveCount, 1) {

@@ -20,6 +20,7 @@ CPU miner written in pure Go.
 - Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
 - Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, `verushash`, the yescrypt variants and the yespower family; Verus pools (`-protocol verus`) use the same calls with the extra sapling root and solution header fields
 - RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
+- Optional CUDA backend for `kawpow/rvn` behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go
 - Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
 ## Build
@@ -27,6 +28,14 @@ CPU miner written in pure Go.
 ```
 go build
 ```
+
+Optional CUDA build (KawPow only):
+
+```
+go build -tags cuda
+```
+
+The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernel is compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. The default build and the release matrix stay pure Go and do not enable CUDA.
 
 Cross-compile all platforms and zip artifacts:
 
@@ -49,6 +58,8 @@ Cross-compile all platforms and zip artifacts:
 | `-tls` | `false` | connect with TLS; `stratum+ssl://` also enables TLS |
 | `-tls-skip-verify` | `false` | skip TLS certificate verification; needed for self-signed pools such as HashVault `:443` |
 | `-rx-light` | `false` | RandomX light mode: no dataset, much slower |
+| `-gpu` | `false` (`true` in a `cuda` build) | enable CUDA GPU hashing for supported algorithms |
+| `-gpu-device` | `0` | CUDA device index |
 | `-nolog` | `0` | `>0` disables log file |
 | `-noprint` | `0` | `>0` disables stdout |
 | `-loglevel` | `info` | log level |
@@ -109,7 +120,9 @@ HashVault on `:443` uses a self-signed certificate:
 ./go-cpuminer -server rvn.2miners.com:6060 -user <your-ravencoin-wallet> -pass x -algo kawpow/rvn -protocol bitcoin
 ```
 
-KawPow exists here to validate the algorithm, not to mine on a CPU: one thread produces roughly 70 H/s, against GPU rigs several orders of magnitude faster. A KawPow pool job carries a 32-byte header hash and a block height, so the miner hashes `header_hash || nonce` (8-byte nonce) and submits `[user, job_id, nonce, mix_hash]`. Only the top 64 bits of the hash are compared against the share target.
+KawPow exists here to validate the algorithm on a CPU: one thread produces roughly 70 H/s, against GPU rigs several orders of magnitude faster. A KawPow pool job carries a 32-byte header hash and a block height, so the miner hashes `header_hash || nonce` (8-byte nonce) and submits `[user, job_id, nonce, mix_hash]`. Only the top 64 bits of the hash are compared against the share target.
+
+With `-tags cuda`, `kawpow/rvn` runs on an NVIDIA GPU by default (`-gpu=false` disables it, `-gpu-device` picks the card). The GPU builds the epoch DAG in VRAM: current mainnet epochs need about 6 GiB, and if the GPU cannot fit the DAG (or no CUDA device is available) the miner logs the reason once and keeps hashing on the CPU. Measured on a GTX 1070 (8 GB, compute 6.1, epoch 0, batch of 8192 nonces, desktop GPU busy with other programs): about 0.83 MH/s. Workers share one GPU and batches run one at a time, so `-thread 1` is usually fastest. Other algorithms, including `cn/gpu` and `cn/ccx`, still run on the CPU.
 
 ### Fennec (yescryptr16)
 
@@ -313,7 +326,9 @@ Measured on 2026-12-20 on the same i7-6700K, one process per algorithm, one warm
 
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
-| `kawpow/rvn` | 48.4 | Ravencoin; correctness only, GPU algorithm |
+| `kawpow/rvn` | 48.4 | Ravencoin; CPU fallback, GPU algorithm |
+
+With `-tags cuda`, `kawpow/rvn` hashes on an NVIDIA GPU instead (about 0.83 MH/s on a GTX 1070 under desktop load in epoch 0); see the Ravencoin section for requirements.
 
 `verushash` went from about 2730 H/s to over 6000 H/s once Haraka's AES round used T-tables. The memory-hard yescrypt/yespower variants are limited by scalar throughput: `pwxform` accounts for more than 70% of their time, so closing that gap needs SIMD.
 

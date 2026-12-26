@@ -18,7 +18,7 @@
 
 ## 现状
 
-阶段 0 提交 `2dcec3d`；阶段 0–14 全部完成。阶段 10–13 在 `plan/iteration-2-perf` 分支完成并合入 `master`（PR #7），阶段 14 在 `plan/iteration-3-robustness` 分支完成。
+阶段 0 提交 `2dcec3d`；阶段 0–15 全部完成。阶段 10–13 在 `plan/iteration-2-perf` 分支完成并合入 `master`（PR #7），阶段 14–15 在 `plan/iteration-3-robustness` 分支完成。
 
 当前能计算的算法：
 
@@ -563,6 +563,28 @@ NiceHash：
 - Verus 真实区块：explorer.verus.io 的 `/api/rawblock` 与 `/api/block` 能返回完整区块与 solution（`api.verus.services` 仍无 `getblock`）。取主网区块 2000000（solution 描述符版本 6，1344 字节）：`header(140) + fd 40 05 + solution(1344)` 的 VerusHash V2_2 结果与区块显示哈希 `000000000000e7d3…` 逐字节一致并通过 target `1b083611`；去掉前缀直接拼接的摘要既不相同也不满足 target。该布局已锁进 `hash/verus_realblock_test.go`。
 - 同一次核对发现两点需要后续处理：(1) 当前主网区块的 solution 描述符版本是 9，`verus_clhash.h` 里 `SOLUTION_VERUSHHASH_V2_3 = 9`，节点会选择 VerusHash V2_3，而本仓库只实现了 V2_2；(2) `pool.verus.io:9999` 当前 `mining.notify` 的 `extra` 是 281 字节、描述符版本 9（4 个 PBaaS 头），矿池路径仍按“头部 + extra 直接拼接 + V2_2”计算，活池份额接受仍未观察到。因此 `verushash` 矿池挖矿保留为未验证状态，后续要么补 V2_3 与矿池实际哈希布局，要么只用节点/solo 路径。
 
+## 阶段 15：可选 CUDA 后端
+
+要做的事：
+
+- 在 `hash` 包内增加可选的 CUDA 后端，用 `//go:build cuda && cgo && (windows || linux)` 隔离，默认构建保持纯 Go，五平台 CI 矩阵不变。
+- 只依赖 NVIDIA 驱动：动态加载 `nvcuda.dll` / `libcuda.so.1` 的 Driver API，内核源码内嵌，运行时用 NVRTC 编译；找不到 NVRTC 时回退到内嵌的 compute_61 PTX，用户机器不需要安装 CUDA Toolkit。
+- 阶段 15 只覆盖 KawPow（`kawpow/rvn`）；`cn/gpu` 与 `cn/ccx` 的 GPU 内核留到后续阶段。GPU 不可用、显存不足（当前 epoch 的 DAG 约 6 GiB）或编译失败时记录一次日志并回退 CPU，不影响原有路径。
+- 新增 `-gpu`（cuda 构建默认开启）与 `-gpu-device`，以及配置文件键 `gpu`、`gpu-device`；worker、benchmark、tester 走按批计算的 `SumMixBatch`（每批 8192 个 nonce），其余算法仍逐个哈希。
+
+验收：
+
+- cuda 构建下 `TestKawPowGPUVectors` 的 4 组向量与 CPU 逐位一致（含批内 nonce 递增），内嵌 PTX 回退路径同样通过。
+- `-type benchmark -algo kawpow/rvn` 在 cuda 构建下使用 GPU 并输出算力；默认构建 `go build ./...`、`go vet ./...`、`go test ./...` 与之前一致。
+- 显存不足时给出明确日志并继续用 CPU 计算。
+
+### 阶段 15 进展
+
+- 后端与内核：`hash/cuda.go` 动态加载驱动 API，`hash/kawpow_cuda.cu` 实现 DAG 生成与 KawPow 哈希（共享内存保存寄存器和 l1 表，控制程序按高度预计算后放在常量内存），`hash/kawpow_cuda.ptx` 为 compute_61 的内嵌回退。NVRTC 查找顺序为环境变量 `CPUMINER_NVRTC`、可执行文件目录、当前目录、`PATH`、`System32`、`CUDA_PATH` 与默认安装目录；`CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。
+- Go 侧：`hash/gpu.go` 提供 `GPUAvailable`/`GPUDefault`/`GPUInfo`/`SetGPU`/`GPUAlgo`/`GPUBatchSize` 与 `SumMixBatch`，worker 在批内按 nonce 顺序调用 `nextRound` 并提交份额，失败自动回退到逐个哈希路径；`-gpu`/`-gpu-device` 与 `config.json` 同名键已接入。
+- 实测（GTX 1070 8 GB，compute 6.1，驱动 582.78，epoch 0，批大小 8192，测试时桌面上同时有其他程序占用 GPU）：向量与批内 nonce 校验通过，NVRTC 与内嵌 PTX 两条路径都通过；benchmark 约 0.83 MH/s（同一环境纯 CPU 约 70 H/s）；epoch 0 DAG 构建约 20 秒。当前主网 epoch 的 DAG 约 6 GiB，8 GB 显卡在桌面占用较低时才能容纳，显存不足时按设计回退 CPU。
+- 限制：`cn/gpu`、`cn/ccx` 等其余算法暂未提供 GPU 内核；cuda 构建需要 cgo 与 C 编译器，默认构建不受影响；多个 worker 共享同一块 GPU，批处理串行执行，`-thread 1` 通常最快。
+
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
@@ -592,8 +614,9 @@ NiceHash：
 13. 阶段 12：协议扩展（solo / NiceHash）。
 14. 阶段 13：工程与文档收尾。
 15. 阶段 14：协议健壮性补齐（看门狗、solo 多节点、Verus 真实区块校验）。
+16. 阶段 15：可选 CUDA 后端（KawPow）。
 
-阶段 0–14 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–15 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -614,11 +637,12 @@ NiceHash：
 | 12 协议扩展 | 完成 | 2026-12-25：`-protocol solo` 直连 Monero 节点，`get_block_template` / `submit_block`，nonce 偏移 39，30 秒模板刷新，已对 `xmr-node.cakewallet.com:18081` 实测拿到高度 3833604 任务并随高度刷新；HTTP basic auth 支持并有假节点测试。Verus GBT 前缀因 `api.verus.services` 只开放 `getblocktemplate`、无 `getblock`，128 种布局组合无法落到 target，保留源码级结论。NiceHash `mining.set_extranonce` 订阅与轮转重建由假矿池测试覆盖；authorize 需真实账号，仅验证端口连通。 |
 | 13 工程与文档收尾 | 完成 | 2026-12-25：CI 增加 `go vet ./...` 与 `go test -race .`（主包）；修掉 worker 旧任务无 sleep 自旋与 `Stop()` 标志数据竞争（`-race` 抓到）；README 性能表按 10 个算法家族拆分并新增任务长度限制表；`-config` JSON 支持与测试。 |
 | 14 协议健壮性补齐 | 完成 | 2026-12-26：矿池无任务看门狗（120 秒无 job/target 断开重连，连续 3 次计为失败换池，测试 80ms 阈值验证）；solo 多节点 failover（启动跳过 500 节点、运行中失败切换并提交，均有假节点测试）；Verus 真实区块 2000000 校验：带 CompactSize 前缀的 `header+solution` 精确复现区块哈希并通过 target，不带前缀则不能，布局锁进 `hash/verus_realblock_test.go`。发现当前主网 solution 描述符版本 9 对应 VerusHash V2_3，本仓库仅 V2_2，矿池 `extra` 为 281 字节，矿池路径仍未验证。 |
+| 15 可选 CUDA 后端 | 完成 | 2026-12-26：`cuda` 构建标签 + cgo，动态加载驱动 API，NVRTC 运行时编译 + compute_61 内嵌 PTX 回退，默认构建与五平台 CI 不变；阶段 15 只覆盖 `kawpow/rvn`，`cn/gpu` 与 `cn/ccx` 留待后续。4 组向量与批内 nonce 在 NVRTC 与 PTX 两条路径均与 CPU 逐位一致；GTX 1070（epoch 0，批大小 8192，桌面有并发 GPU 占用）benchmark 约 0.83 MH/s；当前 epoch DAG 约 6 GiB，显存不足时回退 CPU。 |
 
-## 下一轮候选（阶段 15 起）
+## 下一轮候选（阶段 16 起）
 
 按价值排序，开工前先确认目标矿池或节点仍在运行：
 
 1. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
 2. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
-3. 可选 CUDA 后端（需先确认有 NVIDIA 显卡）：`//go:build cuda` + cgo，动态加载驱动并用 NVRTC 运行时编译内核，只覆盖 KawPow、`cn/gpu`、`cn/ccx` 这类 GPU 算法，默认构建与 CI 矩阵不变。
+3. 扩展 CUDA 后端到 `cn/gpu`、`cn/ccx`：沿用阶段 15 的驱动加载、NVRTC/PTX 回退与批处理接口，新增对应内核与向量测试。
