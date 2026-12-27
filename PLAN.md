@@ -725,6 +725,27 @@ NiceHash：
 - 测试：`hash/cuda_ghostrider_test.go` 验证两个参考头的单哈希（并核对异或参考值）与 4 个批内 nonce；NVRTC 与内嵌 PTX 均通过。GTX 1070 内嵌 PTX 批 1024 约 474 H/s（CPU 36.4 H/s，约 13 倍），单哈希约 0.67 秒。
 - 限制：RandomX 仍为 CPU 实现；GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒，单哈希延迟依赖批并行。
 
+## 阶段 23：CUDA 支持 RandomX
+
+要做的事：
+
+- 新增 `hash/randomx_cuda.cu` 与 compute_61 内嵌 PTX：逐位移植 RandomX 的 BLAKE2b-512/256、FillAes1Rx4/FillAes4Rx4/HashAes1Rx4（共享内存 T 表软件 AES，兼容无硬件 AES 的 sm_61）、VM 程序编译（等价于 `VMConfig.Compile`，含优化分支、`IMUL_RCP` 归约与分支目标回填）以及完整字节码解释器（42 条指令、FP64 四种舍入模式、FPRC 跨迭代与跨链保持）。
+- 仅支持 full-memory 模式：`rxPool.pinFull` 复用并钉住 full dataset，上传显存后按 `(algo, seed)` 缓存，seed 或变体变化时释放旧 dataset 与 scratchpad；dataset 约 2 GiB，每线程 scratchpad 槽位为 L3 + 4096 字节程序 + 2176 字节熵/程序缓冲，批大小取不超过 2048 且保留 768 MiB 余量的最大 2 的幂，block 128 线程。
+- 常量表（AES 加/解密 T 表、Argon2 生成密钥、hash1 初始状态与 key、V1 与 WOW 的 fill4 密钥及频率表）由 Go 侧生成后一次上传，WOW 变体在设备端切换旧密钥与 WOW 频率表。
+- `GPUAlgo`、`GPUBatchSize`、`SumMixBatch` 与单哈希 `Sum` 接入五个变体；`rxLight` 为 true 或 VM 配置不在内核固定选项内时不启用 GPU，显存不足或内核失败时回退 CPU 并禁用该内核。
+
+验收：
+
+- 五个变体（`rx/0`、`rx/wow`、`rx/arq`、`rx/sfx`、`rx/keva`）的单哈希与 4 个批内 nonce 与 CPU 逐位一致，NVRTC 与内嵌 PTX 两条路径都通过。
+- `go build ./...`、`go vet ./...`、`go test ./...` 与 `go test -tags cuda ./...` 全部通过。
+
+### 阶段 23 进展
+
+- 内核：`hash/randomx_cuda.cu`（约 621 KiB compute_61 PTX）实现 BLAKE2b、软件 AES 与 FillAes/HashAes、VM 编译器和 42 条指令的解释器；寄存器文件按 `go-randomx` 的 256 字节布局放在局部内存，舍入模式用 `__dadd_rd/__ddiv_rz` 等内建函数逐条对应 CPU 的 MXCSR 模式。`hash/cuda.go` 增加常量表生成、dataset 上传/缓存、scratchpad 布局与按显存选批，`hash/randomx.go` 增加 `rxPool.pinFull`。
+- 测试：`hash/cuda_randomx_test.go` 对 5 个变体比较 GPU 与 CPU 的单哈希和 4 个批内 nonce；NVRTC 与内嵌 PTX 两条路径均通过（单条测试约 3 分钟，dataset 初始化每个变体约 29–32 秒）。
+- 实测（GTX 1070，该机 GPU 处于 P8 低功耗状态，SM 607 MHz）：`rx/arq` 批 1024 约 150 H/s，单哈希延迟约 4 秒；`rx/0` 批 4 约 5.3 秒。内核为每哈希单线程解释器，受局部内存与依赖链延迟限制，吞吐低于 CPU，定位为补齐 CUDA 覆盖的卸载路径。
+- 限制：只支持 full-memory 模式，`-rx-light` 与内核固定选项之外的 VM 配置留在 CPU；dataset 仍在 CPU 构建后上传；批大小受约 2 GiB dataset 与每线程 scratchpad 显存限制（8 GB 卡最多 2048）。
+
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
@@ -762,8 +783,9 @@ NiceHash：
 21. 阶段 20：CUDA 支持 VerusHash。
 22. 阶段 21：CUDA 支持 yespower / yescrypt。
 23. 阶段 22：CUDA 支持 GhostRider。
+24. 阶段 23：CUDA 支持 RandomX。
 
-阶段 0–22 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–23 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -792,12 +814,13 @@ NiceHash：
 | 20 CUDA VerusHash | 完成 | 2026-12-26：新增 `hash/verushash_cuda.cu` + 内嵌 compute_61 PTX（约 330 KiB），逐位移植 Haraka-512/256、软件 CLMUL/mulhrs/shuffle、AES 轮（复用 CN 的 Rijndael T 表）与 CLHash sv2_2 八个分支；每线程 9472 字节 key 工作区，批上限 4096；4 条官方向量与 128 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致，GTX 1070 约 2 万 H/s。 |
 | 21 CUDA yespower/yescrypt | 完成 | 2026-12-26：新增 `hash/yespower_cuda.cu` + 内嵌 compute_61 PTX（约 1.4 MiB），逐位移植 SHA-256、PBKDF2、pwxform、Salsa20 与 smix1/smix2；每线程显存工作区含 S 盒片、b/x 块与 V 数组，批大小 256–1024；12 个变体的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；GTX 1070 吞吐为 CPU 的约 2.4–4.6 倍（`yespower-tide` 约 400 H/s）。 |
 | 22 CUDA GhostRider | 完成 | 2026-12-26：新增 `hash/ghostrider_cuda.cu` + 内嵌 compute_61 PTX（约 3.5 MiB），移植 15 个核心哈希并新增 `ghostrider_core` 内核；通用 CN 内核增加 `perSlot` 输入模式，环形缓冲衔接 3 个 CN 轮与 3 组核心轮；两个参考头与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致，GTX 1070 批 1024 约 474 H/s（CPU 36.4 H/s）。 |
+| 23 CUDA RandomX | 完成 | 2026-12-27：新增 `hash/randomx_cuda.cu` + 内嵌 compute_61 PTX（约 621 KiB），逐位移植 BLAKE2b、软件 AES、VM 编译与 42 条指令解释器；仅 full-memory 模式，约 2 GiB dataset 固定在显存中，scratchpad 槽位 L3 + 约 6.3 KiB，批大小按显存最多 2048；五个变体的单哈希与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；GTX 1070 上 `rx/arq` 批 1024 约 150 H/s，吞吐低于 CPU，定位为覆盖型卸载路径；light 模式与非固定 VM 配置仍在 CPU。 |
 
-## 下一轮候选（阶段 23 起）
+## 下一轮候选（阶段 24 起）
 
 按价值排序，开工前先确认目标矿池或节点仍在运行：
 
-1. CUDA 支持剩余算法：RandomX 5 个变体；单独成阶段，要求 GPU 与 CPU 逐位一致。
-2. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
-3. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
-4. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。
+1. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
+2. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
+3. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。
+4. 优化 RandomX CUDA 内核：当前解释器把 256 字节寄存器文件放在局部内存且每指令走大 switch，单线程延迟约 4 秒；可把 8 个整数寄存器展开为显式变量（按索引分支访问）或放进共享内存，并提高每 SM 常驻 warp 数，目标把批吞吐提升一个数量级。

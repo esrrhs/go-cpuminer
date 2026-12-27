@@ -302,6 +302,19 @@ int cuda_launch_ghostrider_core(void *fn, unsigned int grid, unsigned int block,
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
 
+int cuda_launch_randomx(void *fn, unsigned int grid, unsigned int block,
+                        u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                        u32 count, u64 dataset, u32 l1, u32 l2, u32 l3,
+                        u32 dsBase, u32 dsExtra, u32 progCount, u32 progIter,
+                        u32 progSize, int wow, u64 consts, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &dataset, &l1, &l2, &l3, &dsBase, &dsExtra,
+	                 &progCount, &progIter, &progSize, &wow,
+	                 &consts, &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
 int cuda_launch_argon2(void *fn, unsigned int grid, unsigned int block,
                        u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
                        u32 count, u32 time, u32 memory, u64 scratch, u64 out) {
@@ -457,6 +470,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -467,7 +481,9 @@ import (
 	"time"
 	"unsafe"
 
+	randomx "git.gammaspectra.live/P2Pool/go-randomx/v5"
 	"github.com/esrrhs/gohome/loggo"
+	"golang.org/x/crypto/blake2b"
 )
 
 //go:embed kawpow_cuda.cu
@@ -512,6 +528,12 @@ var ghostriderSource []byte
 //go:embed ghostrider_cuda.ptx
 var ghostriderPTX []byte
 
+//go:embed randomx_cuda.cu
+var randomxSource []byte
+
+//go:embed randomx_cuda.ptx
+var randomxPTX []byte
+
 var (
 	gpuMu                sync.Mutex
 	gpuState             *cudaState
@@ -522,6 +544,7 @@ var (
 	gpuVerusReadyOn      atomic.Bool
 	gpuYespowerReadyOn   atomic.Bool
 	gpuGhostRiderReadyOn atomic.Bool
+	gpuRandomXReadyOn    atomic.Bool
 )
 
 type cudaState struct {
@@ -612,6 +635,17 @@ type cudaState struct {
 	grRingCap int
 	grFailed  bool
 	grErr     error
+
+	rxModule       unsafe.Pointer
+	fnRX           unsafe.Pointer
+	rxSource       string
+	rxConstsPtr    uint64
+	rxFailed       bool
+	rxErr          error
+	rxKey          string
+	rxDatasetPtr   uint64
+	rxDatasetBytes uint64
+	rxPin          *rxEntry
 
 	smCount    int
 	occBlocks  int
@@ -719,6 +753,7 @@ func cudaInit(device int) (*cudaState, error) {
 	gpuVerusReadyOn.Store(true)
 	gpuYespowerReadyOn.Store(true)
 	gpuGhostRiderReadyOn.Store(true)
+	gpuRandomXReadyOn.Store(true)
 	loggo.Info("CUDA GPU ready: %s", st.info())
 	return st, nil
 }
@@ -982,12 +1017,27 @@ func (st *cudaState) freeCN() {
 		st.grRing = 0
 		st.grRingCap = 0
 	}
+	if st.rxConstsPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.rxConstsPtr))
+		st.rxConstsPtr = 0
+	}
+	if st.rxDatasetPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.rxDatasetPtr))
+		st.rxDatasetPtr = 0
+	}
+	if st.rxPin != nil {
+		rxPool.release(st.rxPin)
+		st.rxPin = nil
+	}
+	st.rxKey = ""
+	st.rxDatasetBytes = 0
 	gpuCNReadyOn.Store(false)
 	gpuArgon2ReadyOn.Store(false)
 	gpuAstroBWTReadyOn.Store(false)
 	gpuVerusReadyOn.Store(false)
 	gpuYespowerReadyOn.Store(false)
 	gpuGhostRiderReadyOn.Store(false)
+	gpuRandomXReadyOn.Store(false)
 }
 
 func (st *cudaState) destroy() {
@@ -2216,6 +2266,389 @@ func gpuGhostRiderBatchHash(blob []byte, count int, nonceOffset int, out []byte)
 		st.grErr = err
 		gpuGhostRiderReadyOn.Store(false)
 		loggo.Warn("CUDA GhostRider disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+// gpuRandomXReady reports whether the RandomX CUDA kernel can be used.
+func gpuRandomXReady() bool { return gpuRandomXReadyOn.Load() }
+
+// rxAESMul multiplies two GF(2) polynomials modulo the AES polynomial.
+func rxAESMul(b, c uint32) uint32 {
+	i, j := b, c
+	var s uint32
+	for k := uint32(1); k < 0x100 && j != 0; k <<= 1 {
+		if j&k != 0 {
+			s ^= i
+			j ^= k
+		}
+		i <<= 1
+		if i&0x100 != 0 {
+			i ^= 0x11b
+		}
+	}
+	return s
+}
+
+// rxAESLUTs builds the same encryption and decryption T-tables go-randomx's
+// soft AES uses.
+func rxAESLUTs() (enc, dec [1024]uint32) {
+	var sbox0, sbox1 [256]byte
+	var p, q uint8 = 1, 1
+	for {
+		if p&0x80 != 0 {
+			p ^= (p << 1) ^ 0x1b
+		} else {
+			p ^= p << 1
+		}
+		q ^= q << 1
+		q ^= q << 2
+		q ^= q << 4
+		if q&0x80 != 0 {
+			q ^= 0x09
+		}
+		xformed := q ^ bits.RotateLeft8(q, 1) ^ bits.RotateLeft8(q, 2) ^
+			bits.RotateLeft8(q, 3) ^ bits.RotateLeft8(q, 4)
+		sbox0[p] = xformed ^ 0x63
+		if p == 1 {
+			break
+		}
+	}
+	sbox0[0] = 0x63
+	for i, v := range sbox0 {
+		sbox1[v] = byte(i)
+	}
+	for i := 0; i < 256; i++ {
+		s := uint32(sbox0[i])
+		s2 := rxAESMul(s, 2)
+		s3 := rxAESMul(s, 3)
+		w := s2 | s<<8 | s<<16 | s3<<24
+		for j := 0; j < 4; j++ {
+			enc[j*256+i] = w
+			w = bits.RotateLeft32(w, 8)
+		}
+	}
+	for i := 0; i < 256; i++ {
+		s := uint32(sbox1[i])
+		s9 := rxAESMul(s, 0x9)
+		sb := rxAESMul(s, 0xb)
+		sd := rxAESMul(s, 0xd)
+		se := rxAESMul(s, 0xe)
+		w := se | s9<<8 | sd<<16 | sb<<24
+		for j := 0; j < 4; j++ {
+			dec[j*256+i] = w
+			w = bits.RotateLeft32(w, 8)
+		}
+	}
+	return enc, dec
+}
+
+func rxKey4x16(input string) [16]uint32 {
+	d := blake2b.Sum512([]byte(input))
+	var out [16]uint32
+	for i := range out {
+		out[i] = binary.LittleEndian.Uint32(d[i*4:])
+	}
+	return out
+}
+
+func rxKey2x16(input string) [8]uint32 {
+	d := blake2b.Sum256([]byte(input))
+	var out [8]uint32
+	for i := range out {
+		out[i] = binary.LittleEndian.Uint32(d[i*4:])
+	}
+	return out
+}
+
+func rxFreqIndex(freqs []randomx.VMProgramFrequency) []byte {
+	out := make([]byte, 256)
+	idx := 0
+	for _, e := range freqs {
+		for k := 0; k < int(e.Frequency); k++ {
+			if idx >= len(out) {
+				panic("randomx frequency table overflow")
+			}
+			out[idx] = byte(e.Op)
+			idx++
+		}
+	}
+	if idx != len(out) {
+		panic("randomx frequency table not filled")
+	}
+	return out
+}
+
+// rxBuildConsts lays out the read-only table blob uploaded once for the
+// RandomX CUDA kernel: AES LUTs, AES keys and the V1/WOW frequency tables.
+func rxBuildConsts() []byte {
+	const constsBytes = 9120
+	buf := make([]byte, constsBytes)
+	put := func(off int, v uint32) {
+		binary.LittleEndian.PutUint32(buf[off:], v)
+	}
+	enc, dec := rxAESLUTs()
+	for i := 0; i < 1024; i++ {
+		put(i*4, enc[i])
+		put((1024+i)*4, dec[i])
+	}
+	gen1 := rxKey4x16("RandomX AesGenerator1R keys")
+	hash1State := rxKey4x16("RandomX AesHash1R state")
+	hash1XKeys := rxKey2x16("RandomX AesHash1R xkeys")
+	gen4a := rxKey4x16("RandomX AesGenerator4R keys 0-3")
+	gen4b := rxKey4x16("RandomX AesGenerator4R keys 4-7")
+	gen4Old := rxKey4x16("RandomX AesGenerator4R keys")
+	for i := 0; i < 16; i++ {
+		put((2048+i)*4, gen1[i])
+		put((2064+i)*4, hash1State[i])
+	}
+	for i := 0; i < 8; i++ {
+		put((2080+i)*4, hash1XKeys[i])
+	}
+	for k := 0; k < 4; k++ {
+		for j := 0; j < 4; j++ {
+			put((2088+k*8+j)*4, gen4a[k*4+j])
+			put((2088+k*8+4+j)*4, gen4b[k*4+j])
+			put((2120+k*8+j)*4, gen4Old[k*4+j])
+			put((2120+k*8+4+j)*4, gen4Old[k*4+j])
+		}
+	}
+	copy(buf[8608:8864], rxFreqIndex(randomx.ProgramFrequencyV1))
+	copy(buf[8864:9120], rxFreqIndex(randomx.ProgramFrequencyWOW))
+	return buf
+}
+
+func rxSlotStride(l3, progSize uint32) uint64 {
+	return uint64(l3) + uint64(progSize)*16 + 2176
+}
+
+// rxDatasetMiB is the full RandomX dataset size (2 GiB base plus 33554368 bytes).
+const rxDatasetMiB = 2081
+
+// rxBatchForMem picks the RandomX batch size that fits next to the full
+// dataset and a 768 MiB safety margin.
+func rxBatchForMem(freeMiB uint64, l3 uint64) int {
+	for _, batch := range []int{2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
+		scratchMiB := (uint64(batch)*l3 + (1 << 20) - 1) >> 20
+		if freeMiB >= rxDatasetMiB+scratchMiB+768 {
+			return batch
+		}
+	}
+	return 0
+}
+
+// gpuRandomXBatch returns the nonce count per GPU batch for a RandomX
+// variant, sized so its scratchpads fit next to the 2 GiB dataset.
+func gpuRandomXBatch(algo string) int {
+	if !gpuRandomXReadyOn.Load() {
+		return 0
+	}
+	cfg, ok := rxConfigs[algo]
+	if !ok {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return rxBatchForMem(freeMiB, cfg.ScratchpadL3)
+}
+
+// rxGPUSupported reports whether cfg matches the fixed options compiled into
+// the RandomX CUDA kernel.
+func rxGPUSupported(cfg randomx.VMConfig) bool {
+	return cfg.JumpBits == 8 && cfg.JumpOffset == 8 &&
+		cfg.StoreL3Condition == 14 && cfg.ProgramRoundMask == 0 &&
+		cfg.ProgramSize == 256 &&
+		!cfg.ProgramWidePrefetch && !cfg.ProgramAESMix
+}
+
+func (st *cudaState) loadRandomXModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, randomxSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA RandomX NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = randomxPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load RandomX CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("randomx_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel randomx_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	consts := rxBuildConsts()
+	var ptr C.ulonglong
+	if code := int(C.cuda_mem_alloc(&ptr, C.ulonglong(len(consts)))); code != 0 {
+		return cudaErr("cuMemAlloc rx consts", code)
+	}
+	if code := int(C.cuda_memcpy_htod(ptr, unsafe.Pointer(&consts[0]), C.ulonglong(len(consts)))); code != 0 {
+		C.cuda_mem_free(ptr)
+		return cudaErr("cuMemcpyHtoD rx consts", code)
+	}
+	st.rxModule = module
+	st.fnRX = fn
+	st.rxSource = source
+	st.rxConstsPtr = uint64(ptr)
+	return nil
+}
+
+func (st *cudaState) freeRandomXDataset() {
+	if st.rxDatasetPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.rxDatasetPtr))
+		st.rxDatasetPtr = 0
+	}
+	if st.rxPin != nil {
+		rxPool.release(st.rxPin)
+		st.rxPin = nil
+	}
+	st.rxKey = ""
+	st.rxDatasetBytes = 0
+}
+
+func (st *cudaState) ensureRandomXDataset(algo string, seed []byte) error {
+	key := rxKey(algo, seed, false)
+	if st.rxKey == key && st.rxDatasetPtr != 0 {
+		return nil
+	}
+	st.freeRandomXDataset()
+	// Release the shared scratchpad and any KawPow DAG so the 2 GiB dataset
+	// fits in device memory.
+	if st.cnScratch != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnScratch))
+		st.cnScratch = 0
+		st.cnScratchCap = 0
+	}
+	st.freeEpoch()
+	entry, data, err := rxPool.pinFull(algo, seed)
+	if err != nil {
+		return err
+	}
+	var ptr C.ulonglong
+	if code := int(C.cuda_mem_alloc(&ptr, C.ulonglong(len(data)))); code != 0 {
+		rxPool.release(entry)
+		return cudaErr("cuMemAlloc rx dataset", code)
+	}
+	if code := int(C.cuda_memcpy_htod(ptr, unsafe.Pointer(&data[0]), C.ulonglong(len(data)))); code != 0 {
+		C.cuda_mem_free(ptr)
+		rxPool.release(entry)
+		return cudaErr("cuMemcpyHtoD rx dataset", code)
+	}
+	st.rxPin = entry
+	st.rxDatasetPtr = uint64(ptr)
+	st.rxDatasetBytes = uint64(len(data))
+	st.rxKey = key
+	return nil
+}
+
+func (st *cudaState) randomxHashBatch(blob []byte, algo string, seed []byte, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("randomx blob length %d out of range", len(blob))
+	}
+	cfg, ok := rxConfigs[algo]
+	if !ok {
+		return fmt.Errorf("no RandomX CUDA kernel for %s", algo)
+	}
+	if !rxGPUSupported(cfg) {
+		return fmt.Errorf("RandomX config for %s is not supported by the CUDA kernel", algo)
+	}
+	if len(seed) == 0 {
+		return errors.New("randomx requires a seed")
+	}
+	batch := rxBatchForMem(st.freeMiB, cfg.ScratchpadL3)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("randomx batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("randomx output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnRX == nil {
+		if err := st.loadRandomXModule(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureRandomXDataset(algo, seed); err != nil {
+		return err
+	}
+	slotStride := rxSlotStride(uint32(cfg.ScratchpadL3), uint32(cfg.ProgramSize))
+	if err := st.ensureScratch(uint64(count) * slotStride); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD rx blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("randomx nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	wow := 0
+	if algo == "rx/wow" {
+		wow = 1
+	}
+	const block = 128
+	grid := (count + block - 1) / block
+	if code := int(C.cuda_launch_randomx(st.fnRX, C.uint(grid), C.uint(block),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.ulonglong(st.rxDatasetPtr),
+		C.uint(cfg.ScratchpadL1), C.uint(cfg.ScratchpadL2), C.uint(cfg.ScratchpadL3),
+		C.uint(cfg.DatasetBaseSize), C.uint(cfg.DatasetExtraSize),
+		C.uint(cfg.ProgramCount), C.uint(cfg.ProgramIterations), C.uint(cfg.ProgramSize),
+		C.int(wow), C.ulonglong(st.rxConstsPtr), C.ulonglong(st.cnScratch),
+		C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel randomx_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize randomx_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH rx out", code)
+	}
+	return nil
+}
+
+func gpuRandomXBatchHash(blob []byte, algo string, seed []byte, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuRandomXReadyOn.Load() || len(seed) == 0 {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.rxFailed {
+		return false
+	}
+	if err := st.randomxHashBatch(blob, algo, seed, count, nonceOffset, out); err != nil {
+		st.rxFailed = true
+		st.rxErr = err
+		gpuRandomXReadyOn.Store(false)
+		loggo.Warn("CUDA RandomX disabled: %v (falling back to CPU)", err)
 		return false
 	}
 	return true

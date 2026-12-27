@@ -10,10 +10,10 @@ const gpuBatchCount = 8192
 // alongside cn/gpu.
 const cnCCXAlgo = "cn/ccx"
 
-// GPUAlgo reports whether the CUDA backend accelerates algo. KawPow and every
-// CryptoNight variant with a CUDA kernel (cn/gpu, cn/ccx and the generic
-// kernel variants) are accelerated; every other algorithm always hashes on
-// the CPU.
+// GPUAlgo reports whether the CUDA backend accelerates algo. Every algorithm
+// in this package has a CUDA kernel; RandomX only runs on the GPU in full
+// memory mode and falls back to the CPU in light mode or when a kernel or
+// allocation failed.
 func GPUAlgo(algo string) bool {
 	if !GPUAvailable() {
 		return false
@@ -42,6 +42,9 @@ func GPUAlgo(algo string) bool {
 	if algo == grAlgo {
 		return gpuGhostRiderReady()
 	}
+	if _, ok := rxConfigs[algo]; ok {
+		return gpuRandomXReady() && !rxLight.Load()
+	}
 	return false
 }
 
@@ -68,6 +71,9 @@ func GPUBatchSize(algo string) int {
 	}
 	if algo == grAlgo {
 		return gpuGhostRiderBatch()
+	}
+	if _, ok := rxConfigs[algo]; ok {
+		return gpuRandomXBatch(algo)
 	}
 	return gpuCNBatchFor(algo)
 }
@@ -204,6 +210,25 @@ func (h *Hasher) SumMixBatch(blob []byte, algo string, height uint64, seed []byt
 			h.gpuOutBuf = h.gpuOutBuf[:total]
 		}
 		if !gpuGhostRiderBatchHash(blob, count, nonceOffset, h.gpuOutBuf) {
+			return nil, nil, false
+		}
+		return h.gpuOutBuf[:total], nil, true
+	}
+
+	if _, ok := rxConfigs[algo]; ok {
+		if count > gpuRandomXBatch(algo) || len(blob) == 0 || len(blob) > 4096 || len(seed) == 0 {
+			return nil, nil, false
+		}
+		if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
+			return nil, nil, false
+		}
+		total := count * 32
+		if cap(h.gpuOutBuf) < total {
+			h.gpuOutBuf = make([]byte, total)
+		} else {
+			h.gpuOutBuf = h.gpuOutBuf[:total]
+		}
+		if !gpuRandomXBatchHash(blob, algo, seed, count, nonceOffset, h.gpuOutBuf) {
 			return nil, nil, false
 		}
 		return h.gpuOutBuf[:total], nil, true

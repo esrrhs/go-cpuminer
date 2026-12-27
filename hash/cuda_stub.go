@@ -99,3 +99,15 @@ func gpuGhostRiderBatch() int {
 func gpuGhostRiderBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
 	return false
 }
+
+func gpuRandomXReady() bool {
+	return false
+}
+
+func gpuRandomXBatch(algo string) int {
+	return 0
+}
+
+func gpuRandomXBatchHash(blob []byte, algo string, seed []byte, count int, nonceOffset int, out []byte) bool {
+	return false
+}
