@@ -703,7 +703,7 @@ NiceHash：
 
 - 内核：`hash/yespower_cuda.cu`（约 1.4 MiB compute_61 PTX）实现 SHA-256、PBKDF2、pwxform、Salsa20 与 smix1/smix2；`hash/cuda.go` 增加 yespower/yescrypt 惰性模块加载、个人化缓冲上传、按变体计算工作区与批大小。
 - 测试：`hash/cuda_yespower_test.go` 对全部 12 个变体比较 GPU 与 CPU 的单哈希和 4 个批内 nonce；NVRTC 与内嵌 PTX 均通过。
-- 实测（GTX 1070，内嵌 PTX）：`yespower-tide` 批 1024 约 400 H/s（CPU 91 H/s）、`yescryptr8` 批 1024 约 347 H/s（CPU 76 H/s）、`yespower` 批 512 约 100 H/s（CPU 25 H/s）、`yescryptr16` 批 512 约 78 H/s（CPU 18 H/s）、`yespower-wavi` 批 256 约 24.5 H/s（CPU 10.3 H/s）；单线程单哈希延迟 0.4–4.4 秒，依赖批并行。
+- 实测（GTX 1070；2026-12-27 全量 benchmark，NVRTC，P0 约 2 GHz）：`yespower-tide` 424.72 H/s（CPU 91.4，4.6 倍）、`yescrypt` 351.53 H/s（5.4 倍）、`yescryptr8` 351.51 H/s（4.6 倍）、`yespower-bsty` 351.41 H/s（4.7 倍）、`yespower` 103.36 H/s（4.2 倍）、`yespower-sugar` 105.01 H/s（4.0 倍）、`yespower-r16` 104.98 H/s（4.4 倍）、`yescryptr16` 80.06 H/s（4.5 倍）、`yespower-cryply` 80.83 H/s（4.1 倍）、`yespower-jagar` 34.82 H/s（2.9 倍）、`yescryptr32` 26.56 H/s（2.7 倍）、`yespower-wavi` 26.52 H/s（2.6 倍）；整体为 CPU 的 2.6–5.4 倍。此前内嵌 PTX 下曾测得 `yespower-tide` 约 400 H/s、`yescryptr8` 约 347 H/s、`yespower` 约 100 H/s、`yescryptr16` 约 78 H/s、`yespower-wavi` 约 24.5 H/s。单线程单哈希延迟 0.4–4.4 秒，依赖批并行。
 - 限制：RandomX、GhostRider 核心哈希仍为 CPU 实现；yespower 1.0 的 96 KiB S 盒与 V 数组放在显存中，延迟较高，GPU 相对 CPU 只有约 2.4–4.6 倍。
 
 ## 阶段 22：CUDA 支持 GhostRider
@@ -722,7 +722,7 @@ NiceHash：
 ### 阶段 22 进展
 
 - 内核：`hash/ghostrider_cuda.cu`（约 3.5 MiB compute_61 PTX）包含 15 个核心哈希的一次性实现与 `ghostrider_core` 内核；`hash/cn_cuda.cu` 增加 `perSlot` 输入模式并重新生成 PTX；`hash/cuda.go` 增加 GhostRider 模块加载、环形缓冲、CN 单轮驱动与批大小选择。
-- 测试：`hash/cuda_ghostrider_test.go` 验证两个参考头的单哈希（并核对异或参考值）与 4 个批内 nonce；NVRTC 与内嵌 PTX 均通过。GTX 1070 内嵌 PTX 批 1024 约 474 H/s（CPU 36.4 H/s，约 13 倍），单哈希约 0.67 秒。
+- 测试：`hash/cuda_ghostrider_test.go` 验证两个参考头的单哈希（并核对异或参考值）与 4 个批内 nonce；NVRTC 与内嵌 PTX 均通过。GTX 1070 内嵌 PTX 批 1024 约 474 H/s；2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz）批 1024 实测 1042.04 H/s（CPU 36.4 H/s，约 28.6 倍），单哈希约 0.67 秒。
 - 限制：RandomX 仍为 CPU 实现；GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒，单哈希延迟依赖批并行。
 
 ## 阶段 23：CUDA 支持 RandomX
@@ -743,8 +743,66 @@ NiceHash：
 
 - 内核：`hash/randomx_cuda.cu`（约 621 KiB compute_61 PTX）实现 BLAKE2b、软件 AES 与 FillAes/HashAes、VM 编译器和 42 条指令的解释器；寄存器文件按 `go-randomx` 的 256 字节布局放在局部内存，舍入模式用 `__dadd_rd/__ddiv_rz` 等内建函数逐条对应 CPU 的 MXCSR 模式。`hash/cuda.go` 增加常量表生成、dataset 上传/缓存、scratchpad 布局与按显存选批，`hash/randomx.go` 增加 `rxPool.pinFull`。
 - 测试：`hash/cuda_randomx_test.go` 对 5 个变体比较 GPU 与 CPU 的单哈希和 4 个批内 nonce；NVRTC 与内嵌 PTX 两条路径均通过（单条测试约 3 分钟，dataset 初始化每个变体约 29–32 秒）。
-- 实测（GTX 1070，该机 GPU 处于 P8 低功耗状态，SM 607 MHz）：`rx/arq` 批 1024 约 150 H/s，单哈希延迟约 4 秒；`rx/0` 批 4 约 5.3 秒。内核为每哈希单线程解释器，受局部内存与依赖链延迟限制，吞吐低于 CPU，定位为补齐 CUDA 覆盖的卸载路径。
+- 实测（GTX 1070）：2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz，批 2048）实测 `rx/arq` 277.12 H/s、`rx/0` 67.46 H/s、`rx/wow` 67.98 H/s、`rx/sfx` 67.26 H/s、`rx/keva` 68.44 H/s，为 CPU 单线程数值的 0.24–0.39 倍（慢 2.6–4.1 倍）。此前 GPU 处于 P8 低功耗（SM 607 MHz）、批 1024 时 `rx/arq` 约 150 H/s，单哈希延迟约 4 秒，`rx/0` 批 4 约 5.3 秒。内核为每哈希单线程解释器，受局部内存与依赖链延迟限制，吞吐低于 CPU，定位为补齐 CUDA 覆盖的卸载路径。
 - 限制：只支持 full-memory 模式，`-rx-light` 与内核固定选项之外的 VM 配置留在 CPU；dataset 仍在 CPU 构建后上传；批大小受约 2 GiB dataset 与每线程 scratchpad 显存限制（8 GB 卡最多 2048）。
+
+### 全算法 CUDA 实测（2026-12-27）
+
+`-tags cuda` 构建执行 `-type benchmark -algo all`（NVRTC，GPU 处于 P0 加速状态、约 2.0 GHz，批大小按空闲显存选择）；CPU 列为同一颗 i7-6700K 的单线程数值（2026-12-20），倍数为 GPU/CPU。跨次运行波动约 ±30%。
+
+| 算法 | CPU H/s | GPU H/s | GPU/CPU |
+| --- | ---: | ---: | ---: |
+| `rx/0` | 171.7 | 67.46 | 0.39x |
+| `rx/wow` | 178.2 | 67.98 | 0.38x |
+| `rx/arq` | 1131.7 | 277.12 | 0.24x |
+| `rx/sfx` | 193.9 | 67.26 | 0.35x |
+| `rx/keva` | 221.6 | 68.44 | 0.31x |
+| `cn/0` | 15.8 | 541.43 | 34.3x |
+| `cn/1` | 15.9 | 542.73 | 34.1x |
+| `cn/2` | 15.0 | 276.79 | 18.5x |
+| `cn/r` | 2.9 | 152.32 | 52.5x |
+| `cn/fast` | 30.9 | 954.75 | 30.9x |
+| `cn/half` | 27.6 | 512.71 | 18.6x |
+| `cn/xao` | 9.1 | 291.65 | 32.1x |
+| `cn/rto` | 16.6 | 541.22 | 32.6x |
+| `cn/rwz` | 21.6 | 358.59 | 16.6x |
+| `cn/zls` | 20.5 | 356.61 | 17.4x |
+| `cn/double` | 7.6 | 142.12 | 18.7x |
+| `cn-lite/0` | 47.5 | 1083.39 | 22.8x |
+| `cn-lite/1` | 47.8 | 1064.52 | 22.3x |
+| `cn-heavy/0` | 9.5 | 445.86 | 46.9x |
+| `cn-heavy/tube` | 9.4 | 445.41 | 47.4x |
+| `cn-heavy/xhv` | 10.2 | 445.75 | 43.7x |
+| `cn-pico` | 222.9 | 2552.31 | 11.5x |
+| `cn-pico/tlo` | 214.5 | 2567.07 | 12.0x |
+| `cn/ccx` | 13.1 | 863.65 | 65.9x |
+| `cn/gpu` | 0.25 | 173.96 | 695.8x |
+| `cn/upx2` | 321.7 | 9311.85 | 29.0x |
+| `cn/gr-dark` | 67.2 | 2066.92 | 30.8x |
+| `cn/gr-dark-lite` | 73.0 | 2110.76 | 28.9x |
+| `cn/gr-fast` | 16.9 | 950.17 | 56.2x |
+| `cn/gr-lite` | 28.0 | 1050.24 | 37.5x |
+| `cn/gr-turtle` | 157.2 | 4174.90 | 26.6x |
+| `cn/gr-turtle-lite` | 163.6 | 4154.25 | 25.4x |
+| `argon2/chukwa` | 531.3 | 4605.38 | 8.7x |
+| `argon2/chukwav2` | 206.5 | 1633.27 | 7.9x |
+| `argon2/wrkz` | 731.6 | 6961.19 | 9.5x |
+| `astrobwt` | 72.3 | 24.15 | 0.33x |
+| `gr` | 36.4 | 1042.04 | 28.6x |
+| `verushash` | 6011.4 | 671632.25 | 111.7x |
+| `yescrypt` | 65.6 | 351.53 | 5.4x |
+| `yescryptr8` | 76.3 | 351.51 | 4.6x |
+| `yescryptr16` | 17.6 | 80.06 | 4.5x |
+| `yescryptr32` | 9.9 | 26.56 | 2.7x |
+| `yespower` | 24.9 | 103.36 | 4.2x |
+| `yespower-sugar` | 26.0 | 105.01 | 4.0x |
+| `yespower-tide` | 91.4 | 424.72 | 4.6x |
+| `yespower-r16` | 24.0 | 104.98 | 4.4x |
+| `yespower-cryply` | 19.6 | 80.83 | 4.1x |
+| `yespower-jagar` | 11.9 | 34.82 | 2.9x |
+| `yespower-wavi` | 10.3 | 26.52 | 2.6x |
+| `yespower-bsty` | 75.0 | 351.41 | 4.7x |
+| `kawpow/rvn` | 48.4 | 1235613.67 | 25529x |
 
 ## 每个阶段的共同完成标准
 
@@ -807,14 +865,14 @@ NiceHash：
 | 13 工程与文档收尾 | 完成 | 2026-12-25：CI 增加 `go vet ./...` 与 `go test -race .`（主包）；修掉 worker 旧任务无 sleep 自旋与 `Stop()` 标志数据竞争（`-race` 抓到）；README 性能表按 10 个算法家族拆分并新增任务长度限制表；`-config` JSON 支持与测试。 |
 | 14 协议健壮性补齐 | 完成 | 2026-12-26：矿池无任务看门狗（120 秒无 job/target 断开重连，连续 3 次计为失败换池，测试 80ms 阈值验证）；solo 多节点 failover（启动跳过 500 节点、运行中失败切换并提交，均有假节点测试）；Verus 真实区块 2000000 校验：带 CompactSize 前缀的 `header+solution` 精确复现区块哈希并通过 target，不带前缀则不能，布局锁进 `hash/verus_realblock_test.go`。发现当前主网 solution 描述符版本 9 对应 VerusHash V2_3，本仓库仅 V2_2，矿池 `extra` 为 281 字节，矿池路径仍未验证。 |
 | 15 可选 CUDA 后端 | 完成 | 2026-12-26：`cuda` 构建标签 + cgo，动态加载驱动 API，NVRTC 运行时编译 + compute_61 内嵌 PTX 回退，默认构建与五平台 CI 不变；阶段 15 只覆盖 `kawpow/rvn`，`cn/gpu` 与 `cn/ccx` 留待后续。4 组向量与批内 nonce 在 NVRTC 与 PTX 两条路径均与 CPU 逐位一致；GTX 1070（epoch 0，批大小 8192，桌面有并发 GPU 占用）benchmark 约 0.83 MH/s；当前 epoch DAG 约 6 GiB，显存不足时回退 CPU。 |
-| 16 CUDA `cn/gpu`/`cn/ccx` | 完成 | 2026-12-26：`hash/cn_cuda.cu` + `hash/cn_cuda.ptx` 实现 `cn/gpu` 与 `cn/ccx` 内核，T 表由 Go 生成上传、每线程 2 MiB 显存 scratchpad，按空闲显存选批大小（8 GB 卡 2048）；向量与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径与 CPU 逐位一致，worker 批处理覆盖 `cn/ccx` 无 mix 路径。GTX 1070 实测 `cn/ccx` 约 450 H/s（CPU 13.1 H/s）、`cn/gpu` 约 87 H/s（CPU 0.25 H/s）；显存不足或内核失败时回退 CPU。 |
-| 17 CUDA 全部 CryptoNight | 完成 | 2026-12-26：`cn_variant_hash` 通用内核覆盖 18 个经典变体、`cn/upx2` 与 6 个 `cn/gr-*` 轮（共 25 个），`cn/r` 随机数学程序按高度在 Go 侧生成上传；按变体 scratchpad 大小选批（2 MiB 取 2048、4 MiB heavy 取 1024、小 scratchpad 取 4096），scratchpad/状态缓冲区按需扩容。25 个算法的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；`go test ./...` 与 `go test -tags cuda ./...` 通过。RandomX、Argon2、AstroBWT、yespower/yescrypt、GhostRider 核心哈希与 VerusHash 仍为 CPU 实现。 |
-| 18 CUDA Argon2 | 完成 | 2026-12-26：新增 `hash/argon2_cuda.cu` + 内嵌 compute_61 PTX（约 880 KiB），移植 x/crypto/argon2 的 Argon2id p=1 路径（BLAKE2b H0/初始块/密钥提取、块压缩、数据无关与相关寻址），覆盖 `argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`；每线程 256 KiB/1 MiB 内存块，共享 scratchpad 复用，按空闲显存选批（4096/8192）；模块惰性加载，NVRTC 与内嵌 PTX 两条路径均通过，官方向量与 64 个批内 nonce 与 CPU 逐位一致。 |
-| 19 CUDA AstroBWT | 完成 | 2026-12-26：新增 `hash/astrobwt_cuda.cu` + 内嵌 compute_61 PTX（约 300 KiB），每哈希一个 32 线程 block，内核内完成 SHA3-256、Salsa20 与稳定 8 位 LSD 基数排序（等价于 CPU 计数排序加插入排序），工作区约 10.3 MiB，批上限 512；NVRTC 与内嵌 PTX 两条路径的官方向量与批内 nonce 均与 CPU 逐位一致，吞吐低于 CPU，定位为卸载路径。 |
-| 20 CUDA VerusHash | 完成 | 2026-12-26：新增 `hash/verushash_cuda.cu` + 内嵌 compute_61 PTX（约 330 KiB），逐位移植 Haraka-512/256、软件 CLMUL/mulhrs/shuffle、AES 轮（复用 CN 的 Rijndael T 表）与 CLHash sv2_2 八个分支；每线程 9472 字节 key 工作区，批上限 4096；4 条官方向量与 128 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致，GTX 1070 约 2 万 H/s。 |
-| 21 CUDA yespower/yescrypt | 完成 | 2026-12-26：新增 `hash/yespower_cuda.cu` + 内嵌 compute_61 PTX（约 1.4 MiB），逐位移植 SHA-256、PBKDF2、pwxform、Salsa20 与 smix1/smix2；每线程显存工作区含 S 盒片、b/x 块与 V 数组，批大小 256–1024；12 个变体的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；GTX 1070 吞吐为 CPU 的约 2.4–4.6 倍（`yespower-tide` 约 400 H/s）。 |
-| 22 CUDA GhostRider | 完成 | 2026-12-26：新增 `hash/ghostrider_cuda.cu` + 内嵌 compute_61 PTX（约 3.5 MiB），移植 15 个核心哈希并新增 `ghostrider_core` 内核；通用 CN 内核增加 `perSlot` 输入模式，环形缓冲衔接 3 个 CN 轮与 3 组核心轮；两个参考头与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致，GTX 1070 批 1024 约 474 H/s（CPU 36.4 H/s）。 |
-| 23 CUDA RandomX | 完成 | 2026-12-27：新增 `hash/randomx_cuda.cu` + 内嵌 compute_61 PTX（约 621 KiB），逐位移植 BLAKE2b、软件 AES、VM 编译与 42 条指令解释器；仅 full-memory 模式，约 2 GiB dataset 固定在显存中，scratchpad 槽位 L3 + 约 6.3 KiB，批大小按显存最多 2048；五个变体的单哈希与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；GTX 1070 上 `rx/arq` 批 1024 约 150 H/s，吞吐低于 CPU，定位为覆盖型卸载路径；light 模式与非固定 VM 配置仍在 CPU。 |
+| 16 CUDA `cn/gpu`/`cn/ccx` | 完成 | 2026-12-26：`hash/cn_cuda.cu` + `hash/cn_cuda.ptx` 实现 `cn/gpu` 与 `cn/ccx` 内核，T 表由 Go 生成上传、每线程 2 MiB 显存 scratchpad，按空闲显存选批大小（8 GB 卡 2048）；向量与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径与 CPU 逐位一致，worker 批处理覆盖 `cn/ccx` 无 mix 路径。GTX 1070 实测 `cn/ccx` 约 450 H/s（CPU 13.1 H/s）、`cn/gpu` 约 87 H/s（CPU 0.25 H/s）；2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz）实测 `cn/ccx` 863.65 H/s（65.9 倍）、`cn/gpu` 173.96 H/s（695.8 倍）；显存不足或内核失败时回退 CPU。 |
+| 17 CUDA 全部 CryptoNight | 完成 | 2026-12-26：`cn_variant_hash` 通用内核覆盖 18 个经典变体、`cn/upx2` 与 6 个 `cn/gr-*` 轮（共 25 个），`cn/r` 随机数学程序按高度在 Go 侧生成上传；按变体 scratchpad 大小选批（2 MiB 取 2048、4 MiB heavy 取 1024、小 scratchpad 取 4096），scratchpad/状态缓冲区按需扩容。25 个算法的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；`go test ./...` 与 `go test -tags cuda ./...` 通过。RandomX、Argon2、AstroBWT、yespower/yescrypt、GhostRider 核心哈希与 VerusHash 仍为 CPU 实现（后续阶段已补齐）。2026-12-27 全量 benchmark 实测：经典变体 142–1083 H/s（CPU 的 11.5–52.5 倍），`cn/upx2` 9311.85 H/s（29.0 倍），`cn/gr-*` 950–4175 H/s（25.4–56.2 倍）。 |
+| 18 CUDA Argon2 | 完成 | 2026-12-26：新增 `hash/argon2_cuda.cu` + 内嵌 compute_61 PTX（约 880 KiB），移植 x/crypto/argon2 的 Argon2id p=1 路径（BLAKE2b H0/初始块/密钥提取、块压缩、数据无关与相关寻址），覆盖 `argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`；每线程 256 KiB/1 MiB 内存块，共享 scratchpad 复用，按空闲显存选批（4096/8192）；模块惰性加载，NVRTC 与内嵌 PTX 两条路径均通过，官方向量与 64 个批内 nonce 与 CPU 逐位一致。2026-12-27 全量 benchmark 实测：`argon2/chukwa` 4605.38 H/s（8.7 倍）、`argon2/chukwav2` 1633.27 H/s（7.9 倍）、`argon2/wrkz` 6961.19 H/s（9.5 倍）。 |
+| 19 CUDA AstroBWT | 完成 | 2026-12-26：新增 `hash/astrobwt_cuda.cu` + 内嵌 compute_61 PTX（约 300 KiB），每哈希一个 32 线程 block，内核内完成 SHA3-256、Salsa20 与稳定 8 位 LSD 基数排序（等价于 CPU 计数排序加插入排序），工作区约 10.3 MiB，批上限 512；NVRTC 与内嵌 PTX 两条路径的官方向量与批内 nonce 均与 CPU 逐位一致，吞吐低于 CPU，定位为卸载路径；2026-12-27 全量 benchmark 实测 24.15 H/s，对比 CPU 72.3 H/s（0.33 倍，慢约 3 倍）。 |
+| 20 CUDA VerusHash | 完成 | 2026-12-26：新增 `hash/verushash_cuda.cu` + 内嵌 compute_61 PTX（约 330 KiB），逐位移植 Haraka-512/256、软件 CLMUL/mulhrs/shuffle、AES 轮（复用 CN 的 Rijndael T 表）与 CLHash sv2_2 八个分支；每线程 9472 字节 key 工作区，批上限 4096；4 条官方向量与 128 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz）实测 671,632.25 H/s（CPU 6011.4 H/s，约 111.7 倍）。 |
+| 21 CUDA yespower/yescrypt | 完成 | 2026-12-26：新增 `hash/yespower_cuda.cu` + 内嵌 compute_61 PTX（约 1.4 MiB），逐位移植 SHA-256、PBKDF2、pwxform、Salsa20 与 smix1/smix2；每线程显存工作区含 S 盒片、b/x 块与 V 数组，批大小 256–1024；12 个变体的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz）实测 `yespower-tide` 424.72 H/s（4.6 倍）、`yescrypt` 351.53 H/s（5.4 倍）、`yescryptr8` 351.51 H/s（4.6 倍）、`yespower-bsty` 351.41 H/s（4.7 倍）、`yespower` 103.36 H/s（4.2 倍）、`yespower-sugar` 105.01 H/s（4.0 倍）、`yespower-r16` 104.98 H/s（4.4 倍）、`yescryptr16` 80.06 H/s（4.5 倍）、`yespower-cryply` 80.83 H/s（4.1 倍）、`yespower-jagar` 34.82 H/s（2.9 倍）、`yescryptr32` 26.56 H/s（2.7 倍）、`yespower-wavi` 26.52 H/s（2.6 倍），整体为 CPU 的 2.6–5.4 倍。 |
+| 22 CUDA GhostRider | 完成 | 2026-12-26：新增 `hash/ghostrider_cuda.cu` + 内嵌 compute_61 PTX（约 3.5 MiB），移植 15 个核心哈希并新增 `ghostrider_core` 内核；通用 CN 内核增加 `perSlot` 输入模式，环形缓冲衔接 3 个 CN 轮与 3 组核心轮；两个参考头与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；GTX 1070 内嵌 PTX 批 1024 约 474 H/s，2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz）批 1024 实测 1042.04 H/s（CPU 36.4 H/s，约 28.6 倍）。 |
+| 23 CUDA RandomX | 完成 | 2026-12-27：新增 `hash/randomx_cuda.cu` + 内嵌 compute_61 PTX（约 621 KiB），逐位移植 BLAKE2b、软件 AES、VM 编译与 42 条指令解释器；仅 full-memory 模式，约 2 GiB dataset 固定在显存中，scratchpad 槽位 L3 + 约 6.3 KiB，批大小按显存最多 2048；五个变体的单哈希与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz，批 2048）实测 `rx/arq` 277.12 H/s、`rx/0` 67.46 H/s、`rx/wow` 67.98 H/s、`rx/sfx` 67.26 H/s、`rx/keva` 68.44 H/s，为 CPU 的 0.24–0.39 倍（慢 2.6–4.1 倍；此前 P8 低功耗、批 1024 时 `rx/arq` 约 150 H/s），定位为覆盖型卸载路径；light 模式与非固定 VM 配置仍在 CPU。 |
 
 ## 下一轮候选（阶段 24 起）
 

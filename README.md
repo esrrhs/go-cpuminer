@@ -237,7 +237,7 @@ Measured on 2026-12-20 on the same i7-6700K, one process per algorithm, one warm
 | `rx/sfx` | 193.9 | Safex Cash; no active public pool |
 | `rx/keva` | 221.6 | Keva; no active public pool |
 
-With `-tags cuda` all five variants also run on the GPU in full-memory mode (dataset in VRAM, up to 2048 hashes per batch, bit-exact with the CPU). On the test GTX 1070 the GPU path is slower than the CPU (about 150 H/s for `rx/arq` at batch 1024, and `rx/0` has four times as many VM iterations), because the kernel is a latency-bound single-thread-per-hash interpreter; treat it as an offload path for coverage rather than a speedup.
+With `-tags cuda` all five variants also run on the GPU in full-memory mode (dataset in VRAM, up to 2048 hashes per batch, bit-exact with the CPU). In the 2026-12-27 full benchmark on the test GTX 1070 the GPU reached `rx/arq` 277.12 H/s, `rx/0` 67.46 H/s, `rx/wow` 67.98 H/s, `rx/sfx` 67.26 H/s and `rx/keva` 68.44 H/s, i.e. 0.24-0.39x of the single-thread CPU numbers above (2.6-4.1x slower), because the kernel is a latency-bound single-thread-per-hash interpreter; treat it as an offload path for coverage rather than a speedup.
 
 #### CryptoNight (classic)
 
@@ -276,7 +276,7 @@ With `-tags cuda` all five variants also run on the GPU in full-memory mode (dat
 | `cn/gr-turtle` | 157.2 | GhostRider round only, not a pool algorithm |
 | `cn/gr-turtle-lite` | 163.6 | GhostRider round only, not a pool algorithm |
 
-With `-tags cuda`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds) hashes on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps one scratchpad in VRAM sized by the variant (2 MiB for standard CryptoNight, 1 MiB for lite, 4 MiB for heavy, 256-512 KiB for pico and `cn/gr-*`); the batch size is chosen from free VRAM (2048 hashes, 4 GiB, on an 8 GB card for 2 MiB variants; 1024 for 4 MiB `cn-heavy/*`). The generic kernel is a direct port of gohome's CryptoNight implementations, covering variant 1/2 tweaks, heavy init and implode, the reversed shuffle, rto/xhv tweaks and the height-dependent `cn/r` random math program. Measured on a GTX 1070 (8 GB, compute 6.1): `cn/ccx` about 450 H/s and `cn/gpu` about 87 H/s, against 13.1 and 0.25 H/s on one CPU thread. If VRAM is too low or a kernel fails, the miner logs the reason once and falls back to the CPU.
+With `-tags cuda`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds) hashes on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps one scratchpad in VRAM sized by the variant (2 MiB for standard CryptoNight, 1 MiB for lite, 4 MiB for heavy, 256-512 KiB for pico and `cn/gr-*`); the batch size is chosen from free VRAM (2048 hashes, 4 GiB, on an 8 GB card for 2 MiB variants; 1024 for 4 MiB `cn-heavy/*`). The generic kernel is a direct port of gohome's CryptoNight implementations, covering variant 1/2 tweaks, heavy init and implode, the reversed shuffle, rto/xhv tweaks and the height-dependent `cn/r` random math program. Measured on a GTX 1070 (8 GB, compute 6.1, NVRTC, GPU boost about 2.0 GHz, 2026-12-27 full benchmark): `cn/ccx` 863.65 H/s (CPU 13.1 H/s, 65.9x) and `cn/gpu` 173.96 H/s (CPU 0.25 H/s, 695.8x); the 18 classic variants reach 11.5-52.5x the CPU (`cn/0` 541.43, `cn/r` 152.32, `cn/fast` 954.75, `cn-lite/0` 1083.39, `cn-heavy/0` 445.86, `cn-pico` 2552.31 H/s), `cn/upx2` reaches 9311.85 H/s (29.0x), and the six `cn/gr-*` rounds reach 950-4175 H/s (25.4-56.2x); the full per-algorithm table is at the end of this section. If VRAM is too low or a kernel fails, the miner logs the reason once and falls back to the CPU.
 
 #### Argon2
 
@@ -286,7 +286,7 @@ With `-tags cuda`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, t
 | `argon2/chukwav2` | 206.5 | Chukwa v2 |
 | `argon2/wrkz` | 731.6 | WrkzCoin |
 
-With `-tags cuda`, all three Argon2 algorithms hash on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps its Argon2 memory blocks (256 KiB for `argon2/chukwa` and `argon2/chukwav2`, 1 MiB for `argon2/wrkz`) in VRAM; the batch size is chosen from free VRAM (4096 hashes for the 1 MiB variant, 8192 for the 256 KiB variants, at most about 4 GiB on an 8 GB card). The kernel is a direct port of x/crypto/argon2's Argon2id path (p = 1, version 0x13), including BLAKE2b for H0, block generation and key extraction, and matches the CPU hashes bit for bit.
+With `-tags cuda`, all three Argon2 algorithms hash on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps its Argon2 memory blocks (256 KiB for `argon2/chukwa` and `argon2/chukwav2`, 1 MiB for `argon2/wrkz`) in VRAM; the batch size is chosen from free VRAM (4096 hashes for the 1 MiB variant, 8192 for the 256 KiB variants, at most about 4 GiB on an 8 GB card). The kernel is a direct port of x/crypto/argon2's Argon2id path (p = 1, version 0x13), including BLAKE2b for H0, block generation and key extraction, and matches the CPU hashes bit for bit. Measured on a GTX 1070 (2026-12-27): `argon2/chukwa` 4605.38 H/s (8.7x CPU), `argon2/chukwav2` 1633.27 H/s (7.9x) and `argon2/wrkz` 6961.19 H/s (9.5x).
 
 #### AstroBWT
 
@@ -294,19 +294,19 @@ With `-tags cuda`, all three Argon2 algorithms hash on an NVIDIA GPU (`-gpu=fals
 | --- | ---: | --- |
 | `astrobwt` | 72.3 | DERO |
 
-With `-tags cuda`, `astrobwt` hashes on an NVIDIA GPU (`-gpu=false` disables it). One block of 32 threads handles one hash: Salsa20 generation is parallel across the block, and the CPU insertion sort is replaced by the equivalent stable 8-bit LSD radix sort on the composite key (top 43 bits of the 8-byte window at pos, then the 8 bytes at pos+5, then pos), with SHA3-256 done in-kernel. The result matches the CPU vector bit for bit; each hash needs about 10.3 MiB of workspace, so the batch is at most 512 hashes on an 8 GB card. GPU throughput is lower than the CPU here because of the serial sort passes and the large workspace; it is intended for offloading when the CPU is busy.
+With `-tags cuda`, `astrobwt` hashes on an NVIDIA GPU (`-gpu=false` disables it). One block of 32 threads handles one hash: Salsa20 generation is parallel across the block, and the CPU insertion sort is replaced by the equivalent stable 8-bit LSD radix sort on the composite key (top 43 bits of the 8-byte window at pos, then the 8 bytes at pos+5, then pos), with SHA3-256 done in-kernel. The result matches the CPU vector bit for bit; each hash needs about 10.3 MiB of workspace, so the batch is at most 512 hashes on an 8 GB card. Measured on a GTX 1070 (2026-12-27): 24.15 H/s against 72.3 H/s on one CPU thread (0.33x, about 3x slower). GPU throughput is lower than the CPU here because of the serial sort passes and the large workspace; it is intended for offloading when the CPU is busy.
 
 #### GhostRider
 
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
-| `gr` | 36.4 | Raptoreum; live pool pool.us.woolypooly.com:3110; about 474 H/s with the CUDA backend in batches of 1024 |
+| `gr` | 36.4 | Raptoreum; live pool pool.us.woolypooly.com:3110; 1042.04 H/s with the CUDA backend in batches of 1024 (28.6x) |
 
 #### VerusHash
 
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
-| `verushash` | 6011.4 | Verus (VRSC); live pool pool.verus.io:9999 |
+| `verushash` | 6011.4 | Verus (VRSC); live pool pool.verus.io:9999; 671,632.25 H/s with the CUDA backend (111.7x) |
 
 #### yespower
 
@@ -336,9 +336,67 @@ With `-tags cuda`, `astrobwt` hashes on an NVIDIA GPU (`-gpu=false` disables it)
 | --- | ---: | --- |
 | `kawpow/rvn` | 48.4 | Ravencoin; CPU fallback, GPU algorithm |
 
-With `-tags cuda`, `kawpow/rvn` and all CryptoNight variants (classic, `cn/gpu`, `cn/ccx`, `cn/upx2`, `cn/gr-*`) hash on an NVIDIA GPU instead (KawPow about 0.83 MH/s under desktop load and 1.25 MH/s idle on a GTX 1070 in epoch 0; CryptoNight numbers in the CryptoNight sections); see the Ravencoin section for requirements. The same build also runs Argon2, AstroBWT, VerusHash, GhostRider and all yespower/yescrypt variants on the GPU: on a GTX 1070 with the embedded PTX, `gr` reaches about 474 H/s in batches of 1024 (CPU 36.4 H/s, about 13x), `yespower-tide` about 400 H/s, `yescryptr8` about 347 H/s, `yespower` about 100 H/s, `yescryptr16` about 78 H/s and `yespower-wavi` about 24.5 H/s in batches of 256-1024, roughly 2.4-4.6x the single-thread CPU numbers in the tables; single hashes are slow because each thread walks its own S-box and V array in VRAM (GhostRider single hashes take about 0.67 s), so the GPU path relies on batching. GhostRider's NVRTC compile takes about 39 s the first time (3.5 MiB PTX); the embedded PTX fallback loads in about 1 s.
+With `-tags cuda`, `kawpow/rvn` and all CryptoNight variants (classic, `cn/gpu`, `cn/ccx`, `cn/upx2`, `cn/gr-*`) hash on an NVIDIA GPU instead (KawPow about 0.83 MH/s under desktop load and 1.24 MH/s on an idle GPU in epoch 0 on a GTX 1070, about 25,500x the CPU fallback; CryptoNight numbers in the CryptoNight sections); see the Ravencoin section for requirements. The same build also runs Argon2, AstroBWT, VerusHash, GhostRider, RandomX and all yespower/yescrypt variants on the GPU. In the 2026-12-27 full benchmark on a GTX 1070 (NVRTC, GPU boost about 2.0 GHz): `gr` 1042.04 H/s (CPU 36.4 H/s, 28.6x), `verushash` 671,632.25 H/s (111.7x), `argon2/*` 7.9-9.5x, `yespower-tide` 424.72 H/s (4.6x), `yescryptr8` 351.51 H/s (4.6x), `yespower-bsty` 351.41 H/s (4.7x), `yescrypt` 351.53 H/s (5.4x), `yespower` 103.36 H/s (4.2x), `yescryptr16` 80.06 H/s (4.5x) and `yespower-wavi` 26.52 H/s (2.6x), with yespower/yescrypt at 2.6-5.4x the single-thread CPU numbers; `astrobwt` 24.15 H/s (0.33x, slower than CPU) and the five RandomX variants 67-277 H/s (0.24-0.39x, slower than CPU). Single hashes are slow because each thread walks its own S-box and V array in VRAM (GhostRider single hashes take about 0.67 s), so the GPU path relies on batching. GhostRider's NVRTC compile takes about 39 s the first time (3.5 MiB PTX); the embedded PTX fallback loads in about 1 s.
 
 `verushash` went from about 2730 H/s to over 6000 H/s once Haraka's AES round used T-tables. The memory-hard yescrypt/yespower variants are limited by scalar throughput: `pwxform` accounts for more than 70% of their time, so closing that gap needs SIMD.
+
+### CUDA GPU throughput (GTX 1070)
+
+Measured on 2026-12-27 with a `-tags cuda` build (`-type benchmark -algo all`, NVRTC path, GPU in P0 boost around 2.0 GHz, batch size chosen from free VRAM) on the same machine as the CPU tables above (i7-6700K, single thread). The CPU column repeats the single-thread numbers above; the last column is GPU throughput divided by CPU throughput (below 1x means the GPU is slower). Run-to-run spread is about ±30%.
+
+| Algorithm | CPU H/s | GPU H/s | GPU/CPU |
+| --- | ---: | ---: | ---: |
+| `rx/0` | 171.7 | 67.46 | 0.39x |
+| `rx/wow` | 178.2 | 67.98 | 0.38x |
+| `rx/arq` | 1131.7 | 277.12 | 0.24x |
+| `rx/sfx` | 193.9 | 67.26 | 0.35x |
+| `rx/keva` | 221.6 | 68.44 | 0.31x |
+| `cn/0` | 15.8 | 541.43 | 34.3x |
+| `cn/1` | 15.9 | 542.73 | 34.1x |
+| `cn/2` | 15.0 | 276.79 | 18.5x |
+| `cn/r` | 2.9 | 152.32 | 52.5x |
+| `cn/fast` | 30.9 | 954.75 | 30.9x |
+| `cn/half` | 27.6 | 512.71 | 18.6x |
+| `cn/xao` | 9.1 | 291.65 | 32.1x |
+| `cn/rto` | 16.6 | 541.22 | 32.6x |
+| `cn/rwz` | 21.6 | 358.59 | 16.6x |
+| `cn/zls` | 20.5 | 356.61 | 17.4x |
+| `cn/double` | 7.6 | 142.12 | 18.7x |
+| `cn-lite/0` | 47.5 | 1083.39 | 22.8x |
+| `cn-lite/1` | 47.8 | 1064.52 | 22.3x |
+| `cn-heavy/0` | 9.5 | 445.86 | 46.9x |
+| `cn-heavy/tube` | 9.4 | 445.41 | 47.4x |
+| `cn-heavy/xhv` | 10.2 | 445.75 | 43.7x |
+| `cn-pico` | 222.9 | 2552.31 | 11.5x |
+| `cn-pico/tlo` | 214.5 | 2567.07 | 12.0x |
+| `cn/ccx` | 13.1 | 863.65 | 65.9x |
+| `cn/gpu` | 0.25 | 173.96 | 695.8x |
+| `cn/upx2` | 321.7 | 9311.85 | 29.0x |
+| `cn/gr-dark` | 67.2 | 2066.92 | 30.8x |
+| `cn/gr-dark-lite` | 73.0 | 2110.76 | 28.9x |
+| `cn/gr-fast` | 16.9 | 950.17 | 56.2x |
+| `cn/gr-lite` | 28.0 | 1050.24 | 37.5x |
+| `cn/gr-turtle` | 157.2 | 4174.90 | 26.6x |
+| `cn/gr-turtle-lite` | 163.6 | 4154.25 | 25.4x |
+| `argon2/chukwa` | 531.3 | 4605.38 | 8.7x |
+| `argon2/chukwav2` | 206.5 | 1633.27 | 7.9x |
+| `argon2/wrkz` | 731.6 | 6961.19 | 9.5x |
+| `astrobwt` | 72.3 | 24.15 | 0.33x |
+| `gr` | 36.4 | 1042.04 | 28.6x |
+| `verushash` | 6011.4 | 671632.25 | 111.7x |
+| `yescrypt` | 65.6 | 351.53 | 5.4x |
+| `yescryptr8` | 76.3 | 351.51 | 4.6x |
+| `yescryptr16` | 17.6 | 80.06 | 4.5x |
+| `yescryptr32` | 9.9 | 26.56 | 2.7x |
+| `yespower` | 24.9 | 103.36 | 4.2x |
+| `yespower-sugar` | 26.0 | 105.01 | 4.0x |
+| `yespower-tide` | 91.4 | 424.72 | 4.6x |
+| `yespower-r16` | 24.0 | 104.98 | 4.4x |
+| `yespower-cryply` | 19.6 | 80.83 | 4.1x |
+| `yespower-jagar` | 11.9 | 34.82 | 2.9x |
+| `yespower-wavi` | 10.3 | 26.52 | 2.6x |
+| `yespower-bsty` | 75.0 | 351.41 | 4.7x |
+| `kawpow/rvn` | 48.4 | 1235613.67 | 25529x |
 
 ## References
 

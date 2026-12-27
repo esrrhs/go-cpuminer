@@ -235,7 +235,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `rx/sfx` | 193.9 | Safex Cash；无可用公开矿池 |
 | `rx/keva` | 221.6 | Keva；无可用公开矿池 |
 
-使用 `-tags cuda` 时五个变体也可以在 GPU 上以 full-memory 模式计算（dataset 在显存中，每批最多 2048 个哈希，与 CPU 逐位一致）。在测试用的 GTX 1070 上 GPU 路径比 CPU 慢（批 1024 时 `rx/arq` 约 150 H/s，而 `rx/0` 的 VM 迭代次数是它的四倍），因为内核是每哈希单线程、受延迟限制的解释器；定位为补齐 CUDA 覆盖的卸载路径，而不是加速路径。
+使用 `-tags cuda` 时五个变体也可以在 GPU 上以 full-memory 模式计算（dataset 在显存中，每批最多 2048 个哈希，与 CPU 逐位一致）。2026-12-27 在测试用 GTX 1070 上的全量 benchmark 中，GPU 实测 `rx/arq` 277.12 H/s、`rx/0` 67.46 H/s、`rx/wow` 67.98 H/s、`rx/sfx` 67.26 H/s、`rx/keva` 68.44 H/s，约为上表 CPU 单线程数值的 0.24–0.39 倍（慢 2.6–4.1 倍），因为内核是每哈希单线程、受延迟限制的解释器；定位为补齐 CUDA 覆盖的卸载路径，而不是加速路径。
 
 #### CryptoNight（经典）
 
@@ -274,7 +274,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `cn/gr-turtle` | 157.2 | 仅 GhostRider 的一轮，不是矿池算法 |
 | `cn/gr-turtle-lite` | 163.6 | 仅 GhostRider 的一轮，不是矿池算法 |
 
-用 `-tags cuda` 构建后，全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希在显存中占一份按变体大小决定的 scratchpad（标准 CryptoNight 2 MiB、lite 1 MiB、heavy 4 MiB、pico 与 `cn/gr-*` 256–512 KiB）；批大小按空闲显存选择（8 GB 显卡对 2 MiB 变体取 2048、约 4 GiB；对 4 MiB 的 `cn-heavy/*` 取 1024）。通用内核逐项对齐 gohome 的 CryptoNight 实现，覆盖 variant 1/2 tweak、heavy 初始化与收尾、反向 shuffle、rto/xhv tweak，以及随高度生成的 `cn/r` 随机数学程序。GTX 1070（8 GB，compute 6.1）实测 `cn/ccx` 约 450 H/s、`cn/gpu` 约 87 H/s，对应 CPU 单线程 13.1 与 0.25 H/s。显存不足或内核失败时会记录一次原因并回退 CPU。
+用 `-tags cuda` 构建后，全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希在显存中占一份按变体大小决定的 scratchpad（标准 CryptoNight 2 MiB、lite 1 MiB、heavy 4 MiB、pico 与 `cn/gr-*` 256–512 KiB）；批大小按空闲显存选择（8 GB 显卡对 2 MiB 变体取 2048、约 4 GiB；对 4 MiB 的 `cn-heavy/*` 取 1024）。通用内核逐项对齐 gohome 的 CryptoNight 实现，覆盖 variant 1/2 tweak、heavy 初始化与收尾、反向 shuffle、rto/xhv tweak，以及随高度生成的 `cn/r` 随机数学程序。GTX 1070（8 GB，compute 6.1，NVRTC，GPU 加速约 2.0 GHz，2026-12-27 全量 benchmark）实测 `cn/ccx` 863.65 H/s（CPU 13.1 H/s，65.9 倍）、`cn/gpu` 173.96 H/s（CPU 0.25 H/s，695.8 倍）；18 个经典变体为 CPU 的 11.5–52.5 倍（`cn/0` 541.43、`cn/r` 152.32、`cn/fast` 954.75、`cn-lite/0` 1083.39、`cn-heavy/0` 445.86、`cn-pico` 2552.31 H/s），`cn/upx2` 9311.85 H/s（29.0 倍），6 个 `cn/gr-*` 轮为 950–4175 H/s（25.4–56.2 倍）；逐算法完整数据见本节末尾的 GPU 实测表。显存不足或内核失败时会记录一次原因并回退 CPU。
 
 #### Argon2
 
@@ -284,7 +284,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `argon2/chukwav2` | 206.5 | Chukwa v2 |
 | `argon2/wrkz` | 731.6 | WrkzCoin |
 
-用 `-tags cuda` 构建后，三个 Argon2 算法走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希在显存中保留自己的 Argon2 内存块（`argon2/chukwa` 与 `argon2/chukwav2` 为 256 KiB，`argon2/wrkz` 为 1 MiB）；批大小按空闲显存选择（1 MiB 变体取 4096，256 KiB 变体取 8192，8 GB 显卡上最多约 4 GiB）。内核直接移植 x/crypto/argon2 的 Argon2id 路径（p = 1、版本 0x13），包含 H0 的 BLAKE2b、初始块生成与最终密钥提取，与 CPU 结果逐位一致。
+用 `-tags cuda` 构建后，三个 Argon2 算法走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希在显存中保留自己的 Argon2 内存块（`argon2/chukwa` 与 `argon2/chukwav2` 为 256 KiB，`argon2/wrkz` 为 1 MiB）；批大小按空闲显存选择（1 MiB 变体取 4096，256 KiB 变体取 8192，8 GB 显卡上最多约 4 GiB）。内核直接移植 x/crypto/argon2 的 Argon2id 路径（p = 1、版本 0x13），包含 H0 的 BLAKE2b、初始块生成与最终密钥提取，与 CPU 结果逐位一致。GTX 1070（2026-12-27）实测 `argon2/chukwa` 4605.38 H/s（CPU 的 8.7 倍）、`argon2/chukwav2` 1633.27 H/s（7.9 倍）、`argon2/wrkz` 6961.19 H/s（9.5 倍）。
 
 #### AstroBWT
 
@@ -292,19 +292,19 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | --- | ---: | --- |
 | `astrobwt` | 72.3 | DERO |
 
-用 `-tags cuda` 构建后，`astrobwt` 走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希由一个 32 线程的 block 处理：Salsa20 生成在 block 内并行，CPU 的插入排序替换为等价的稳定 8 位 LSD 基数排序（复合键为 pos 处 8 字节窗口的高 43 位、pos+5 处 8 字节、pos 升序），SHA3-256 也在内核内完成。结果与 CPU 向量逐位一致；每个哈希约占 10.3 MiB 工作区，8 GB 显卡上批大小最多 512。由于排序串行扫描较多且工作区大，GPU 吞吐低于 CPU，适合在 CPU 繁忙时卸载计算。
+用 `-tags cuda` 构建后，`astrobwt` 走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希由一个 32 线程的 block 处理：Salsa20 生成在 block 内并行，CPU 的插入排序替换为等价的稳定 8 位 LSD 基数排序（复合键为 pos 处 8 字节窗口的高 43 位、pos+5 处 8 字节、pos 升序），SHA3-256 也在内核内完成。结果与 CPU 向量逐位一致；每个哈希约占 10.3 MiB 工作区，8 GB 显卡上批大小最多 512。GTX 1070（2026-12-27）实测 24.15 H/s，对比 CPU 单线程 72.3 H/s（0.33 倍，慢约 3 倍）。由于排序串行扫描较多且工作区大，GPU 吞吐低于 CPU，适合在 CPU 繁忙时卸载计算。
 
 #### GhostRider
 
 | 算法 | H/s | 说明 |
 | --- | ---: | --- |
-| `gr` | 36.4 | Raptoreum；可用矿池 pool.us.woolypooly.com:3110；CUDA 后端批 1024 约 474 H/s |
+| `gr` | 36.4 | Raptoreum；可用矿池 pool.us.woolypooly.com:3110；CUDA 后端批 1024 实测 1042.04 H/s（28.6 倍） |
 
 #### VerusHash
 
 | 算法 | H/s | 说明 |
 | --- | ---: | --- |
-| `verushash` | 6011.4 | Verus（VRSC）；可用矿池 pool.verus.io:9999 |
+| `verushash` | 6011.4 | Verus（VRSC）；可用矿池 pool.verus.io:9999；CUDA 后端实测 671632.25 H/s（111.7 倍） |
 
 #### yespower
 
@@ -334,9 +334,67 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | --- | ---: | --- |
 | `kawpow/rvn` | 48.4 | Ravencoin；CPU 回退路径，属于 GPU 算法 |
 
-用 `-tags cuda` 构建时，`kawpow/rvn` 与全部 CryptoNight 变体（经典、`cn/gpu`、`cn/ccx`、`cn/upx2`、`cn/gr-*`）改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0 下 KawPow 桌面有占用时约 0.83 MH/s、空闲时约 1.25 MH/s；CryptoNight 数值见 CryptoNight 各节）；要求见 Ravencoin 一节。同一构建也会在 GPU 上运行 Argon2、AstroBWT、VerusHash、GhostRider 与全部 yespower/yescrypt 变体：GTX 1070 配内嵌 PTX 时，`gr` 批 1024 约 474 H/s（CPU 36.4 H/s，约 13 倍），`yespower-tide` 约 400 H/s、`yescryptr8` 约 347 H/s、`yespower` 约 100 H/s、`yescryptr16` 约 78 H/s、`yespower-wavi` 约 24.5 H/s（批大小 256–1024），约为表中 CPU 单线程数值的 2.4–4.6 倍；单哈希延迟较高，因为每个线程都在显存中访问自己的 S 盒与 V 数组（GhostRider 单哈希约 0.67 秒），GPU 路径依赖批并行。GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒。
+用 `-tags cuda` 构建时，`kawpow/rvn` 与全部 CryptoNight 变体（经典、`cn/gpu`、`cn/ccx`、`cn/upx2`、`cn/gr-*`）改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0 下 KawPow 桌面有占用时约 0.83 MH/s、空闲时约 1.24 MH/s，约为 CPU 回退路径的 25500 倍；CryptoNight 数值见 CryptoNight 各节）；要求见 Ravencoin 一节。同一构建也会在 GPU 上运行 Argon2、AstroBWT、VerusHash、GhostRider、RandomX 与全部 yespower/yescrypt 变体。2026-12-27 在 GTX 1070（NVRTC，GPU 加速约 2.0 GHz）上的全量 benchmark 中：`gr` 1042.04 H/s（CPU 36.4 H/s，28.6 倍）、`verushash` 671632.25 H/s（111.7 倍）、`argon2/*` 7.9–9.5 倍、`yespower-tide` 424.72 H/s（4.6 倍）、`yescryptr8` 351.51 H/s（4.6 倍）、`yespower-bsty` 351.41 H/s（4.7 倍）、`yescrypt` 351.53 H/s（5.4 倍）、`yespower` 103.36 H/s（4.2 倍）、`yescryptr16` 80.06 H/s（4.5 倍）、`yespower-wavi` 26.52 H/s（2.6 倍），yespower/yescrypt 整体为表中 CPU 单线程数值的 2.6–5.4 倍；`astrobwt` 24.15 H/s（0.33 倍，低于 CPU），五个 RandomX 变体 67–277 H/s（0.24–0.39 倍，低于 CPU）。单哈希延迟较高，因为每个线程都在显存中访问自己的 S 盒与 V 数组（GhostRider 单哈希约 0.67 秒），GPU 路径依赖批并行。GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒。
 
 `verushash` 在把 Haraka 的 AES 轮换成 T 表之后从约 2730 H/s 提升到 6000 H/s 以上；`yescryptr16` 这一类内存困难的算法受标量吞吐限制，`pwxform` 占了七成以上时间，再往上需要 SIMD。
+
+### CUDA GPU 全算法实测（GTX 1070）
+
+2026-12-27 用 `-tags cuda` 构建执行 `-type benchmark -algo all`（NVRTC 路径，GPU 处于 P0 加速状态、约 2.0 GHz，批大小按空闲显存选择），机器与上面 CPU 表相同（i7-6700K 单线程）。CPU 列重复上面各表的单线程数值，最后一列为 GPU 吞吐除以 CPU 吞吐（小于 1x 表示 GPU 更慢）。跨次运行波动约 ±30%。
+
+| 算法 | CPU H/s | GPU H/s | GPU/CPU |
+| --- | ---: | ---: | ---: |
+| `rx/0` | 171.7 | 67.46 | 0.39x |
+| `rx/wow` | 178.2 | 67.98 | 0.38x |
+| `rx/arq` | 1131.7 | 277.12 | 0.24x |
+| `rx/sfx` | 193.9 | 67.26 | 0.35x |
+| `rx/keva` | 221.6 | 68.44 | 0.31x |
+| `cn/0` | 15.8 | 541.43 | 34.3x |
+| `cn/1` | 15.9 | 542.73 | 34.1x |
+| `cn/2` | 15.0 | 276.79 | 18.5x |
+| `cn/r` | 2.9 | 152.32 | 52.5x |
+| `cn/fast` | 30.9 | 954.75 | 30.9x |
+| `cn/half` | 27.6 | 512.71 | 18.6x |
+| `cn/xao` | 9.1 | 291.65 | 32.1x |
+| `cn/rto` | 16.6 | 541.22 | 32.6x |
+| `cn/rwz` | 21.6 | 358.59 | 16.6x |
+| `cn/zls` | 20.5 | 356.61 | 17.4x |
+| `cn/double` | 7.6 | 142.12 | 18.7x |
+| `cn-lite/0` | 47.5 | 1083.39 | 22.8x |
+| `cn-lite/1` | 47.8 | 1064.52 | 22.3x |
+| `cn-heavy/0` | 9.5 | 445.86 | 46.9x |
+| `cn-heavy/tube` | 9.4 | 445.41 | 47.4x |
+| `cn-heavy/xhv` | 10.2 | 445.75 | 43.7x |
+| `cn-pico` | 222.9 | 2552.31 | 11.5x |
+| `cn-pico/tlo` | 214.5 | 2567.07 | 12.0x |
+| `cn/ccx` | 13.1 | 863.65 | 65.9x |
+| `cn/gpu` | 0.25 | 173.96 | 695.8x |
+| `cn/upx2` | 321.7 | 9311.85 | 29.0x |
+| `cn/gr-dark` | 67.2 | 2066.92 | 30.8x |
+| `cn/gr-dark-lite` | 73.0 | 2110.76 | 28.9x |
+| `cn/gr-fast` | 16.9 | 950.17 | 56.2x |
+| `cn/gr-lite` | 28.0 | 1050.24 | 37.5x |
+| `cn/gr-turtle` | 157.2 | 4174.90 | 26.6x |
+| `cn/gr-turtle-lite` | 163.6 | 4154.25 | 25.4x |
+| `argon2/chukwa` | 531.3 | 4605.38 | 8.7x |
+| `argon2/chukwav2` | 206.5 | 1633.27 | 7.9x |
+| `argon2/wrkz` | 731.6 | 6961.19 | 9.5x |
+| `astrobwt` | 72.3 | 24.15 | 0.33x |
+| `gr` | 36.4 | 1042.04 | 28.6x |
+| `verushash` | 6011.4 | 671632.25 | 111.7x |
+| `yescrypt` | 65.6 | 351.53 | 5.4x |
+| `yescryptr8` | 76.3 | 351.51 | 4.6x |
+| `yescryptr16` | 17.6 | 80.06 | 4.5x |
+| `yescryptr32` | 9.9 | 26.56 | 2.7x |
+| `yespower` | 24.9 | 103.36 | 4.2x |
+| `yespower-sugar` | 26.0 | 105.01 | 4.0x |
+| `yespower-tide` | 91.4 | 424.72 | 4.6x |
+| `yespower-r16` | 24.0 | 104.98 | 4.4x |
+| `yespower-cryply` | 19.6 | 80.83 | 4.1x |
+| `yespower-jagar` | 11.9 | 34.82 | 2.9x |
+| `yespower-wavi` | 10.3 | 26.52 | 2.6x |
+| `yespower-bsty` | 75.0 | 351.41 | 4.7x |
+| `kawpow/rvn` | 48.4 | 1235613.67 | 25529x |
 
 ## 参考
 
