@@ -742,7 +742,7 @@ NiceHash：
 ### 阶段 23 进展
 
 - 内核：`hash/randomx_cuda.cu`（约 621 KiB compute_61 PTX）实现 BLAKE2b、软件 AES 与 FillAes/HashAes、VM 编译器和 42 条指令的解释器；寄存器文件按 `go-randomx` 的 256 字节布局放在局部内存，舍入模式用 `__dadd_rd/__ddiv_rz` 等内建函数逐条对应 CPU 的 MXCSR 模式。`hash/cuda.go` 增加常量表生成、dataset 上传/缓存、scratchpad 布局与按显存选批，`hash/randomx.go` 增加 `rxPool.pinFull`。
-- 测试：`hash/cuda_randomx_test.go` 对 5 个变体比较 GPU 与 CPU 的单哈希和 4 个批内 nonce；NVRTC 与内嵌 PTX 两条路径均通过（单条测试约 3 分钟，dataset 初始化每个变体约 29–32 秒）。
+- 测试：`hash/cuda_randomx_test.go` 对 5 个变体比较 GPU 与 CPU 的单哈希和 4 个批内 nonce；NVRTC 与内嵌 PTX 两条路径均通过（单条测试约 3 分钟，dataset 初始化每个变体约 29–32 秒）。2026-12-27 全量回归：NVRTC 路径 `go test -tags cuda ./...` 通过（主包 90.0s、hash 包 608.8s）；`CPUMINER_CUDA_NO_NVRTC=1` 内嵌 PTX 路径全量通过（主包 64.2s、hash 包 456.0s）。
 - 实测（GTX 1070）：2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz，批 2048）实测 `rx/arq` 277.12 H/s、`rx/0` 67.46 H/s、`rx/wow` 67.98 H/s、`rx/sfx` 67.26 H/s、`rx/keva` 68.44 H/s，为 CPU 单线程数值的 0.24–0.39 倍（慢 2.6–4.1 倍）。此前 GPU 处于 P8 低功耗（SM 607 MHz）、批 1024 时 `rx/arq` 约 150 H/s，单哈希延迟约 4 秒，`rx/0` 批 4 约 5.3 秒。内核为每哈希单线程解释器，受局部内存与依赖链延迟限制，吞吐低于 CPU，定位为补齐 CUDA 覆盖的卸载路径。
 - 限制：只支持 full-memory 模式，`-rx-light` 与内核固定选项之外的 VM 配置留在 CPU；dataset 仍在 CPU 构建后上传；批大小受约 2 GiB dataset 与每线程 scratchpad 显存限制（8 GB 卡最多 2048）。
 
