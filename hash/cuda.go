@@ -471,6 +471,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -648,11 +649,12 @@ type cudaState struct {
 	rxDatasetBytes uint64
 	rxPin          *rxEntry
 	rxOccBlocks    int
+	cnOccBlocks    int
 
-	smCount    int
-	occBlocks  int
-	freeMiB    uint64
-	totalMiB   uint64
+	smCount   int
+	occBlocks int
+	freeMiB   uint64
+	totalMiB  uint64
 }
 
 // GPUAvailable reports whether the CUDA backend is enabled and ready.
@@ -745,8 +747,9 @@ func cudaInit(device int) (*cudaState, error) {
 		st.occBlocks = int(blocks)
 	}
 	st.rxOccBlocks = rxOccupancyBlocks(st.deviceAttr(81), st.deviceAttr(82), st.deviceAttr(39), st.deviceAttr(106))
+	st.cnOccBlocks = cnOccupancyBlocks(st.deviceAttr(81), st.deviceAttr(82), st.deviceAttr(39), st.deviceAttr(106))
 	if st.fnCNGPU != nil || st.fnCNVariant != nil {
-		st.cnBatch = cnBatchForMem(st.freeMiB, 2<<20)
+		st.cnBatch = cnBatchForMem(st.freeMiB, 2<<20, st.smCount, st.cnOccBlocks)
 		if st.cnBatch > 0 {
 			gpuCNReadyOn.Store(true)
 		}
@@ -761,17 +764,82 @@ func cudaInit(device int) (*cudaState, error) {
 	return st, nil
 }
 
+// CryptoNight kernel launch geometry: 64-thread blocks, 9280 bytes of static
+// shared memory for the AES tables and at most 230 registers per thread
+// (rounded up to 240 for the occupancy estimate).
+const (
+	cnBlockThreads   = 64
+	cnSharedPerBlock = 9280
+	cnKernelRegs     = 240
+)
+
+// cnOccupancyBlocks estimates how many CryptoNight blocks fit on one SM from
+// the device limits. Shared memory holds the AES tables and registers limit
+// the GPU kernel to four blocks on compute 6.1.
+func cnOccupancyBlocks(sharedPerSM, regsPerSM, threadsPerSM, blocksPerSM int) int {
+	if sharedPerSM <= 0 || regsPerSM <= 0 || threadsPerSM <= 0 {
+		return 1
+	}
+	if blocksPerSM <= 0 {
+		blocksPerSM = 32
+	}
+	occ := sharedPerSM / cnSharedPerBlock
+	if v := regsPerSM / (cnKernelRegs * cnBlockThreads); v < occ {
+		occ = v
+	}
+	if v := threadsPerSM / cnBlockThreads; v < occ {
+		occ = v
+	}
+	if blocksPerSM < occ {
+		occ = blocksPerSM
+	}
+	if occ < 1 {
+		occ = 1
+	}
+	return occ
+}
+
 // cnBatchForMem picks the CryptoNight batch size (hashes per launch, each
-// with memBytes of scratchpad) that fits next to a 1 GiB safety margin.
-// Powers of two up to 4096 divide the 32768-nonce worker reserve block.
-func cnBatchForMem(freeMiB uint64, memBytes int) int {
-	for _, batch := range []int{4096, 2048, 1024, 512, 256} {
-		needMiB := (uint64(batch)*uint64(memBytes) + (1 << 20) - 1) >> 20
-		if freeMiB >= needMiB+1024 {
-			return batch
+// with memBytes of scratchpad) that fits next to a 1 GiB safety margin and
+// the number of threads the kernel can keep resident.
+func cnBatchForMem(freeMiB uint64, memBytes int, smCount int, occBlocks int) int {
+	if memBytes <= 0 || freeMiB <= 1024 {
+		return 0
+	}
+	avail := (freeMiB - 1024) << 20
+	maxThreads := int(avail / uint64(memBytes))
+	if smCount > 0 && occBlocks > 0 {
+		if residentCap := occBlocks * smCount * cnBlockThreads; maxThreads > residentCap {
+			maxThreads = residentCap
 		}
 	}
-	return 0
+	if maxThreads > gpuBatchCount {
+		maxThreads = gpuBatchCount
+	}
+	blocks := maxThreads / cnBlockThreads
+	if blocks < 1 {
+		return 0
+	}
+	if smCount > 1 {
+		// More resident threads raise throughput, while extra blocks on the
+		// busiest SM slow every thread down. Compare the fullest grid with a
+		// grid balanced across SMs and keep the better modeled estimate.
+		best := blocks
+		if balanced := (blocks / smCount) * smCount; balanced > 0 && balanced != blocks {
+			if cnBatchScore(balanced, smCount) > cnBatchScore(blocks, smCount) {
+				best = balanced
+			}
+		}
+		blocks = best
+	}
+	return blocks * cnBlockThreads
+}
+
+// cnBatchScore models relative throughput for blocks resident on smCount SMs:
+// total threads divided by the per-thread slowdown on the busiest SM.
+func cnBatchScore(blocks, smCount int) float64 {
+	perSM := ((blocks + smCount - 1) / smCount) * cnBlockThreads
+	return float64(blocks) / math.Pow(float64(perSM), 0.3)
 }
 
 func (st *cudaState) info() string {
@@ -928,6 +996,19 @@ func (st *cudaState) loadCNModule() error {
 	st.fnCNGPU = fnGPU
 	st.fnCNCCX = fnCCX
 	st.fnCNVariant = fnVariant
+	occ := 0
+	for _, fn := range []unsafe.Pointer{fnGPU, fnCCX, fnVariant} {
+		var b C.int
+		if code := int(C.cuda_occupancy(fn, cnBlockThreads, 0, &b)); code == 0 && b > 0 {
+			if occ == 0 || int(b) < occ {
+				occ = int(b)
+			}
+		}
+	}
+	if occ > 0 {
+		st.cnOccBlocks = occ
+	}
+	st.cnBatch = cnBatchForMem(st.freeMiB, 2<<20, st.smCount, st.cnOccBlocks)
 	st.cnTablesPtr = uint64(tables)
 	st.cnBlobPtr = uint64(blob)
 	st.cnRandProgPtr = uint64(randProg)
@@ -1236,14 +1317,18 @@ func gpuCNBatchFor(algo string) int {
 	gpuMu.Lock()
 	st := gpuState
 	var freeMiB uint64
+	smCount := 0
+	occBlocks := 0
 	if st != nil {
 		freeMiB = st.freeMiB
+		smCount = st.smCount
+		occBlocks = st.cnOccBlocks
 	}
 	gpuMu.Unlock()
 	if st == nil {
 		return 0
 	}
-	return cnBatchForMem(freeMiB, p.memBytes)
+	return cnBatchForMem(freeMiB, p.memBytes, smCount, occBlocks)
 }
 
 // ensureScratch makes sure the shared GPU scratchpad buffer holds at least
@@ -1313,7 +1398,7 @@ func (st *cudaState) cnHashBatch(blob []byte, algo string, height uint64, count 
 	if !generic {
 		return fmt.Errorf("no CUDA kernel for %s", algo)
 	}
-	batch := cnBatchForMem(st.freeMiB, p.memBytes)
+	batch := cnBatchForMem(st.freeMiB, p.memBytes, st.smCount, st.cnOccBlocks)
 	if count <= 0 || count > batch {
 		return fmt.Errorf("cn batch %d out of range (max %d)", count, batch)
 	}

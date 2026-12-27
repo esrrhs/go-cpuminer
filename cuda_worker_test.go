@@ -62,6 +62,72 @@ func TestKawPowGPUWorkerBatch(t *testing.T) {
 	}
 }
 
+// TestCNUpx2GPUWorkerReserveBoundary checks that a GPU batch that does not
+// divide the worker reserve block still walks nonces without gaps or repeats
+// across the reserve boundary.
+func TestCNUpx2GPUWorkerReserveBoundary(t *testing.T) {
+	if err := hash.SetGPU(true, 0); err != nil {
+		t.Skipf("CUDA GPU unavailable: %v", err)
+	}
+	batch := hash.GPUBatchSize("cn/upx2")
+	if batch <= 0 {
+		t.Skip("CUDA cn/upx2 batch path unavailable")
+	}
+	if kReserveCount%batch == 0 {
+		t.Skipf("batch %d divides reserve %d", batch, kReserveCount)
+	}
+	t.Logf("%s batch %d", hash.GPUInfo(), batch)
+
+	const size = 76
+	job := &Job{algorithm: NewAlgorithm("cn/upx2"), size: size, height: 0, target: ^uint64(0)}
+	for i := 0; i < size; i++ {
+		job.blob[i] = byte(i*3 + 1)
+	}
+	// Start the 64-bit nonce at zero so results count from zero.
+	for i := 43; i < 47; i++ {
+		job.blob[i] = 0
+	}
+	seq := addNonceSequence()
+	stat := &Stat{}
+	result := make(chan *JobResult, 4096)
+	w := NewWorker(result, stat)
+	w.setJob(job, seq, &Nonce{})
+	go w.start()
+	defer atomic.AddUint64(&gSequence, 1)
+
+	check := map[uint32]bool{
+		0:                         true,
+		uint32(batch - 1):         true,
+		uint32(batch):             true,
+		uint32(kReserveCount - 1): true,
+		uint32(kReserveCount):     true,
+		uint32(kReserveCount + 1): true,
+	}
+	h := hash.New()
+	var next uint64
+	timeout := time.After(2 * time.Minute)
+	for next <= uint64(kReserveCount+1) {
+		select {
+		case r := <-result:
+			if r.nonce != next {
+				t.Fatalf("nonce = %d, want %d", r.nonce, next)
+			}
+			if check[uint32(next)] {
+				blob := append([]byte(nil), job.blob[:size]...)
+				binary.LittleEndian.PutUint64(blob[39:], r.nonce)
+				sum, _ := h.SumMix(blob, "cn/upx2", 0, nil)
+				if !bytes.Equal(sum, r.hash[:]) {
+					t.Fatalf("nonce %d: got hash %x, want %x", r.nonce, r.hash[:], sum)
+				}
+			}
+			next++
+		case <-timeout:
+			t.Fatalf("timed out at nonce %d", next)
+		}
+	}
+	atomic.AddUint64(&gSequence, 1)
+}
+
 // TestCNCCXGPUWorkerBatch checks the worker batch path for a CryptoNight
 // algorithm, whose GPU results carry no mix hash.
 func TestCNCCXGPUWorkerBatch(t *testing.T) {

@@ -57,7 +57,7 @@ __device__ __forceinline__ u64 rol64(u64 x, int s) {
     return (x << s) | (x >> (64 - s));
 }
 
-__device__ void cn_keccakf(u64 st[25]) {
+__device__ __forceinline__ void cn_keccakf(u64 st[25]) {
     for (int round = 0; round < 24; round++) {
         u64 bc[5];
         for (int i = 0; i < 5; i++) {
@@ -295,80 +295,6 @@ __device__ __forceinline__ void gpu_round_compute(f4 n0, f4 n1, f4 n2, f4 n3, f4
     r = f4_add(r, f4_div(n, d));
 }
 
-__device__ __forceinline__ u4 gpu_single_compute(bool add, f4 n0, f4 n1, f4 n2, f4 n3,
-                                                 float cnt, f4 rndC, f4 &sum) {
-    f4 c = f4_splat(cnt);
-    f4 r = f4_zero();
-    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
-    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
-    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
-    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
-
-    r = f4_fmask(r, 0x807FFFFFu, 0x40000000u);
-    if (add) {
-        sum = f4_add(sum, r);
-    } else {
-        sum = r;
-    }
-    r = f4_mul(r, f4_splat(536870880.0f));
-
-    u4 out;
-    out.x = (u32)__float2int_rz(r.x);
-    out.y = (u32)__float2int_rz(r.y);
-    out.z = (u32)__float2int_rz(r.z);
-    out.w = (u32)__float2int_rz(r.w);
-    return out;
-}
-
-__device__ __forceinline__ u4 gpu_shift_left_bytes(u4 a, int k) {
-    u64 lo = (u64)a.x | ((u64)a.y << 32);
-    u64 hi = (u64)a.z | ((u64)a.w << 32);
-    u64 nlo, nhi;
-    if (k < 8) {
-        int s = k * 8;
-        nlo = lo << s;
-        nhi = (hi << s) | (lo >> (64 - s));
-    } else if (k == 8) {
-        nlo = 0;
-        nhi = lo;
-    } else {
-        int s = (k - 8) * 8;
-        nlo = 0;
-        nhi = lo << s;
-    }
-    u4 r = {(u32)nlo, (u32)(nlo >> 32), (u32)nhi, (u32)(nhi >> 32)};
-    return r;
-}
-
-__device__ __forceinline__ u4 gpu_shift_right_bytes(u4 a, int k) {
-    u64 lo = (u64)a.x | ((u64)a.y << 32);
-    u64 hi = (u64)a.z | ((u64)a.w << 32);
-    u64 nlo, nhi;
-    if (k < 8) {
-        int s = k * 8;
-        nlo = (lo >> s) | (hi << (64 - s));
-        nhi = hi >> s;
-    } else if (k == 8) {
-        nlo = hi;
-        nhi = 0;
-    } else {
-        int s = (k - 8) * 8;
-        nlo = hi >> s;
-        nhi = 0;
-    }
-    u4 r = {(u32)nlo, (u32)(nlo >> 32), (u32)nhi, (u32)(nhi >> 32)};
-    return r;
-}
-
-__device__ __forceinline__ void gpu_single_wrap(int rot, f4 n0, f4 n1, f4 n2, f4 n3,
-                                                float cnt, f4 rndC, f4 &sum, u4 &out) {
-    u4 r = gpu_single_compute((rot & 1) != 0, n0, n1, n2, n3, cnt, rndC, sum);
-    if (rot != 0) {
-        r = u4_xor(gpu_shift_left_bytes(r, 16 - rot), gpu_shift_right_bytes(r, rot));
-    }
-    out = u4_xor(out, r);
-}
-
 __device__ __forceinline__ u4 gpu_load(const u64 *sp, u32 idx, int lane) {
     u32 base = (idx & 0x1FFFC0u) >> 3;
     int i = (int)base + lane * 2;
@@ -384,6 +310,86 @@ __device__ __forceinline__ void gpu_store(u64 *sp, u32 idx, int lane, u4 v) {
     sp[i + 1] = (u64)v.z | ((u64)v.w << 32);
 }
 
+// Looped form of the CryptoNight-GPU main loop: the 16 single_wrap calls
+// differ only in their four f4 inputs, rotation and count constant, so they
+// run from a small loop whose body fits the instruction cache instead of
+// 45k unrolled SASS instructions.
+__device__ __constant__ float CN_GPU_CNT[16] = {
+    1.34375f, 1.28125f, 1.359375f, 1.3671875f,
+    1.4296875f, 1.3984375f, 1.3828125f, 1.3046875f,
+    1.4140625f, 1.2734375f, 1.2578125f, 1.2890625f,
+    1.3203125f, 1.3515625f, 1.3359375f, 1.4609375f
+};
+
+__device__ __constant__ u8 CN_GPU_PERM[16][4] = {
+    {0, 1, 2, 3}, {0, 2, 3, 1}, {0, 3, 1, 2}, {0, 3, 2, 1},
+    {1, 0, 2, 3}, {1, 2, 3, 0}, {1, 3, 0, 2}, {1, 3, 2, 0},
+    {2, 1, 0, 3}, {2, 0, 3, 1}, {2, 3, 1, 0}, {2, 3, 0, 1},
+    {3, 1, 2, 0}, {3, 2, 0, 1}, {3, 0, 1, 2}, {3, 0, 2, 1}
+};
+
+__device__ __forceinline__ f4 gpu_f4_sel(bool c, f4 a, f4 b) {
+    f4 r;
+    r.x = c ? a.x : b.x;
+    r.y = c ? a.y : b.y;
+    r.z = c ? a.z : b.z;
+    r.w = c ? a.w : b.w;
+    return r;
+}
+
+__device__ __forceinline__ f4 gpu_pick4(f4 b0, f4 b1, f4 b2, f4 b3, int p) {
+    f4 lo = gpu_f4_sel((p & 1) != 0, b1, b0);
+    f4 hi = gpu_f4_sel((p & 1) != 0, b3, b2);
+    return gpu_f4_sel((p & 2) != 0, hi, lo);
+}
+
+__device__ __forceinline__ u4 gpu_u4_sel(bool c, u4 a, u4 b) {
+    u4 r;
+    r.x = c ? a.x : b.x;
+    r.y = c ? a.y : b.y;
+    r.z = c ? a.z : b.z;
+    r.w = c ? a.w : b.w;
+    return r;
+}
+
+__device__ __forceinline__ u4 gpu_pick_u4(u4 b0, u4 b1, u4 b2, u4 b3, int p) {
+    u4 lo = gpu_u4_sel((p & 1) != 0, b1, b0);
+    u4 hi = gpu_u4_sel((p & 1) != 0, b3, b2);
+    return gpu_u4_sel((p & 2) != 0, hi, lo);
+}
+
+__device__ __forceinline__ u4 gpu_rot_bytes(u4 a, int rot) {
+    u64 lo = (u64)a.x | ((u64)a.y << 32);
+    u64 hi = (u64)a.z | ((u64)a.w << 32);
+    int sr = rot * 8;
+    u64 rlo = (lo >> sr) | (hi << (64 - sr));
+    u64 rhi = hi >> sr;
+    u64 lhi = lo << ((8 - rot) * 8);
+    u4 r;
+    r.x = (u32)rlo;
+    r.y = (u32)(rlo >> 32);
+    r.z = (u32)rhi;
+    r.w = (u32)(lhi >> 32) ^ (u32)(rhi >> 32);
+    return r;
+}
+
+__device__ __forceinline__ f4 gpu_single_value(f4 n0, f4 n1, f4 n2, f4 n3,
+                                               float cnt, f4 rndC, u4 &out) {
+    f4 c = f4_splat(cnt);
+    f4 r = f4_zero();
+    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
+    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
+    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
+    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
+    r = f4_fmask(r, 0x807FFFFFu, 0x40000000u);
+    f4 rr = f4_mul(r, f4_splat(536870880.0f));
+    out.x = (u32)__float2int_rz(rr.x);
+    out.y = (u32)__float2int_rz(rr.y);
+    out.z = (u32)__float2int_rz(rr.z);
+    out.w = (u32)__float2int_rz(rr.w);
+    return r;
+}
+
 __device__ void cn_gpu_main_loop(u64 *sp, u32 idx) {
     f4 sum0 = f4_zero();
     for (int it = 0; it < 0xC000; it++) {
@@ -394,49 +400,50 @@ __device__ void cn_gpu_main_loop(u64 *sp, u32 idx) {
         f4 n0 = f4_from_u4(v0), n1 = f4_from_u4(v1);
         f4 n2 = f4_from_u4(v2), n3 = f4_from_u4(v3);
         f4 rc = sum0;
+        f4 g0 = f4_zero(), g1 = f4_zero(), g2 = f4_zero(), g3 = f4_zero();
+        u4 out2 = {0, 0, 0, 0};
 
-        f4 suma = f4_zero(), sumb = f4_zero();
-        u4 outv = {0, 0, 0, 0};
-        gpu_single_wrap(0, n0, n1, n2, n3, 1.34375f, rc, suma, outv);
-        gpu_single_wrap(1, n0, n2, n3, n1, 1.28125f, rc, suma, outv);
-        gpu_single_wrap(2, n0, n3, n1, n2, 1.359375f, rc, sumb, outv);
-        gpu_single_wrap(3, n0, n3, n2, n1, 1.3671875f, rc, sumb, outv);
-        f4 g0 = f4_add(suma, sumb);
-        gpu_store(sp, idx, 0, u4_xor(v0, outv));
-        u4 out2 = outv;
-
-        suma = f4_zero();
-        sumb = f4_zero();
-        outv = u4{0, 0, 0, 0};
-        gpu_single_wrap(0, n1, n0, n2, n3, 1.4296875f, rc, suma, outv);
-        gpu_single_wrap(1, n1, n2, n3, n0, 1.3984375f, rc, suma, outv);
-        gpu_single_wrap(2, n1, n3, n0, n2, 1.3828125f, rc, sumb, outv);
-        gpu_single_wrap(3, n1, n3, n2, n0, 1.3046875f, rc, sumb, outv);
-        f4 g1 = f4_add(suma, sumb);
-        gpu_store(sp, idx, 1, u4_xor(v1, outv));
-        out2 = u4_xor(out2, outv);
-
-        suma = f4_zero();
-        sumb = f4_zero();
-        outv = u4{0, 0, 0, 0};
-        gpu_single_wrap(0, n2, n1, n0, n3, 1.4140625f, rc, suma, outv);
-        gpu_single_wrap(1, n2, n0, n3, n1, 1.2734375f, rc, suma, outv);
-        gpu_single_wrap(2, n2, n3, n1, n0, 1.2578125f, rc, sumb, outv);
-        gpu_single_wrap(3, n2, n3, n0, n1, 1.2890625f, rc, sumb, outv);
-        f4 g2 = f4_add(suma, sumb);
-        gpu_store(sp, idx, 2, u4_xor(v2, outv));
-        out2 = u4_xor(out2, outv);
-
-        suma = f4_zero();
-        sumb = f4_zero();
-        outv = u4{0, 0, 0, 0};
-        gpu_single_wrap(0, n3, n1, n2, n0, 1.3203125f, rc, suma, outv);
-        gpu_single_wrap(1, n3, n2, n0, n1, 1.3515625f, rc, suma, outv);
-        gpu_single_wrap(2, n3, n0, n1, n2, 1.3359375f, rc, sumb, outv);
-        gpu_single_wrap(3, n3, n0, n2, n1, 1.4609375f, rc, sumb, outv);
-        f4 g3 = f4_add(suma, sumb);
-        gpu_store(sp, idx, 3, u4_xor(v3, outv));
-        out2 = u4_xor(out2, outv);
+        #pragma unroll 1
+        for (int grp = 0; grp < 4; grp++) {
+            f4 suma = f4_zero(), sumb = f4_zero();
+            u4 outv = {0, 0, 0, 0};
+            #pragma unroll 1
+            for (int w = 0; w < 4; w++) {
+                int k = grp * 4 + w;
+                f4 a0 = gpu_pick4(n0, n1, n2, n3, (int)CN_GPU_PERM[k][0]);
+                f4 a1 = gpu_pick4(n0, n1, n2, n3, (int)CN_GPU_PERM[k][1]);
+                f4 a2 = gpu_pick4(n0, n1, n2, n3, (int)CN_GPU_PERM[k][2]);
+                f4 a3 = gpu_pick4(n0, n1, n2, n3, (int)CN_GPU_PERM[k][3]);
+                u4 o;
+                f4 r = gpu_single_value(a0, a1, a2, a3, CN_GPU_CNT[k], rc, o);
+                if (w == 0) {
+                    suma = r;
+                } else if (w == 1) {
+                    suma = f4_add(suma, r);
+                } else if (w == 2) {
+                    sumb = r;
+                } else {
+                    sumb = f4_add(sumb, r);
+                }
+                if (w != 0) {
+                    o = gpu_rot_bytes(o, w);
+                }
+                outv = u4_xor(outv, o);
+            }
+            f4 g = f4_add(suma, sumb);
+            if (grp == 0) {
+                g0 = g;
+            } else if (grp == 1) {
+                g1 = g;
+            } else if (grp == 2) {
+                g2 = g;
+            } else {
+                g3 = g;
+            }
+            u4 vg = gpu_pick_u4(v0, v1, v2, v3, grp);
+            gpu_store(sp, idx, grp, u4_xor(vg, outv));
+            out2 = u4_xor(out2, outv);
+        }
 
         f4 tot = f4_add(f4_add(g0, g1), f4_add(g2, g3));
         tot = f4_fmask(tot, 0x7FFFFFFFu, 0u);

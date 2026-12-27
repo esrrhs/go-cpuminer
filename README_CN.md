@@ -33,7 +33,7 @@ go build
 go build -tags cuda
 ```
 
-CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），按空闲显存选择批大小（2 的幂 256–4096），8 GB 显卡对 2 MiB 变体取 2048、对 4 MiB 的 `cn-heavy/*` 取 1024（都约 4 GiB）。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。VerusHash 每个哈希保留 9472 字节 key 工作区（8832 字节 CLHash key 加 640 字节 keyed 轮常量），8 GB 显卡上最多 4096 个哈希一批（约 37 MiB）；在没有硬件 AES 的显卡上使用软件 AES T 表与 CLMUL。yespower/yescrypt 每个哈希保留 S 盒片（yespower 0.5 为 8 KiB，yespower 1.0 为 96 KiB）、b/x 块以及 N*r*128 字节的 V 数组（2 MiB 到 16 MiB），批大小随空闲显存从 1024 递减（8 GB 显卡上 r=8/N=2048 取 1024，r=32/N=2048 与 r=16/N=4096 取 512，N=4096/r=32 取 256，并保留 1.5 GiB 余量）。GhostRider 每个哈希保留每轮 64 字节、共 18 轮的环形缓冲，并在三个 CN 轮中使用最大的 GhostRider CN 工作区（2 MiB），8 GB 显卡上最多 1024 个哈希一批（约 2 GiB）。RandomX 只支持 full-memory 模式：约 2 GiB 的 dataset 固定在显存中，seed 或变体变化时替换；每个哈希需要一份 scratchpad 槽位（L3 加上 4 KiB 编译后程序和 2.2 KiB 熵缓冲，约 L3 + 6.1 KiB）。每线程的 256 字节寄存器文件放在共享内存（32 线程 block、264 字节步长、动态共享内存 8448 字节），AES/密钥/频率表从只读全局常量读取；批大小取同时满足“与 dataset 一起放下并保留 768 MiB 余量”和“不超过内核常驻线程上限”（GTX 1070 每 SM 11 块、共 5280 线程）的最大 2 的幂（上限 8192），8 GB 显卡上 `rx/arq`/`rx/wow`/`rx/keva` 取 4096，`rx/0`/`rx/sfx` 取 2048；light 模式（`-rx-light`）以及内核固定编译选项之外的 VM 配置留在 CPU。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
+CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），批大小同时受空闲显存（保留 1 GiB 余量）、内核常驻线程上限与 SM 均衡约束，8 GB 的 GTX 1070 对 2 MiB 变体取 2880、对 1 MiB 及更小 scratchpad 取 3840、对 4 MiB 的 `cn-heavy/*` 取 1536。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。VerusHash 每个哈希保留 9472 字节 key 工作区（8832 字节 CLHash key 加 640 字节 keyed 轮常量），8 GB 显卡上最多 4096 个哈希一批（约 37 MiB）；在没有硬件 AES 的显卡上使用软件 AES T 表与 CLMUL。yespower/yescrypt 每个哈希保留 S 盒片（yespower 0.5 为 8 KiB，yespower 1.0 为 96 KiB）、b/x 块以及 N*r*128 字节的 V 数组（2 MiB 到 16 MiB），批大小随空闲显存从 1024 递减（8 GB 显卡上 r=8/N=2048 取 1024，r=32/N=2048 与 r=16/N=4096 取 512，N=4096/r=32 取 256，并保留 1.5 GiB 余量）。GhostRider 每个哈希保留每轮 64 字节、共 18 轮的环形缓冲，并在三个 CN 轮中使用最大的 GhostRider CN 工作区（2 MiB），8 GB 显卡上最多 1024 个哈希一批（约 2 GiB）。RandomX 只支持 full-memory 模式：约 2 GiB 的 dataset 固定在显存中，seed 或变体变化时替换；每个哈希需要一份 scratchpad 槽位（L3 加上 4 KiB 编译后程序和 2.2 KiB 熵缓冲，约 L3 + 6.1 KiB）。每线程的 256 字节寄存器文件放在共享内存（32 线程 block、264 字节步长、动态共享内存 8448 字节），AES/密钥/频率表从只读全局常量读取；批大小取同时满足“与 dataset 一起放下并保留 768 MiB 余量”和“不超过内核常驻线程上限”（GTX 1070 每 SM 11 块、共 5280 线程）的最大 2 的幂（上限 8192），8 GB 显卡上 `rx/arq`/`rx/wow`/`rx/keva` 取 4096，`rx/0`/`rx/sfx` 取 2048；light 模式（`-rx-light`）以及内核固定编译选项之外的 VM 配置留在 CPU。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
 
 交叉编译各平台并打包：
 
@@ -274,7 +274,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `cn/gr-turtle` | 157.2 | 仅 GhostRider 的一轮，不是矿池算法 |
 | `cn/gr-turtle-lite` | 163.6 | 仅 GhostRider 的一轮，不是矿池算法 |
 
-用 `-tags cuda` 构建后，全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希在显存中占一份按变体大小决定的 scratchpad（标准 CryptoNight 2 MiB、lite 1 MiB、heavy 4 MiB、pico 与 `cn/gr-*` 256–512 KiB）；批大小按空闲显存选择（8 GB 显卡对 2 MiB 变体取 2048、约 4 GiB；对 4 MiB 的 `cn-heavy/*` 取 1024）。通用内核逐项对齐 gohome 的 CryptoNight 实现，覆盖 variant 1/2 tweak、heavy 初始化与收尾、反向 shuffle、rto/xhv tweak，以及随高度生成的 `cn/r` 随机数学程序。GTX 1070（8 GB，compute 6.1，NVRTC，GPU 加速约 2.0 GHz，2026-12-27 全量 benchmark）实测 `cn/ccx` 863.65 H/s（CPU 13.1 H/s，65.9 倍）、`cn/gpu` 173.96 H/s（CPU 0.25 H/s，695.8 倍）；18 个经典变体为 CPU 的 11.5–52.5 倍（`cn/0` 541.43、`cn/r` 152.32、`cn/fast` 954.75、`cn-lite/0` 1083.39、`cn-heavy/0` 445.86、`cn-pico` 2552.31 H/s），`cn/upx2` 9311.85 H/s（29.0 倍），6 个 `cn/gr-*` 轮为 950–4175 H/s（25.4–56.2 倍）；逐算法完整数据见本节末尾的 GPU 实测表。显存不足或内核失败时会记录一次原因并回退 CPU。
+用 `-tags cuda` 构建后，全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希在显存中占一份按变体大小决定的 scratchpad（标准 CryptoNight 2 MiB、lite 1 MiB、heavy 4 MiB、pico 与 `cn/gr-*` 256–512 KiB）；批大小同时受空闲显存（保留 1 GiB 余量）、内核常驻线程上限与 SM 均衡约束，8 GB 的 GTX 1070 对 2 MiB 变体取 2880、对 1 MiB 及更小 scratchpad 取 3840、对 4 MiB 的 `cn-heavy/*` 取 1536。`cn/gpu` 内核把主循环的 16 组计算改为紧凑循环（230 寄存器、9280 字节静态共享内存、400 字节栈），通用内核逐项对齐 gohome 的 CryptoNight 实现，覆盖 variant 1/2 tweak、heavy 初始化与收尾、反向 shuffle、rto/xhv tweak，以及随高度生成的 `cn/r` 随机数学程序。GTX 1070（8 GB，compute 6.1，NVRTC，GPU 加速约 2.0 GHz，2026-12-27 逐算法 benchmark）实测 `cn/ccx` 1007.2 H/s（CPU 13.1 H/s，76.9 倍）、`cn/gpu` 400.1 H/s（CPU 0.25 H/s，1600 倍）；18 个经典变体为 CPU 的 14.8–69.0 倍（`cn/0` 576.2、`cn/r` 199.8、`cn/fast` 1036.6、`cn-lite/0` 1174.6、`cn-heavy/0` 523.2、`cn-pico` 3305 H/s），`cn/upx2` 11884 H/s（36.9 倍），6 个 `cn/gr-*` 轮为 1039–4640 H/s（28.4–61.5 倍），比上一版内核与批大小选择快 1.06–2.30 倍；逐算法完整数据见本节末尾的 GPU 实测表。显存不足或内核失败时会记录一次原因并回退 CPU。
 
 #### Argon2
 
@@ -340,7 +340,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 
 ### CUDA GPU 全算法实测（GTX 1070）
 
-2026-12-27 用 `-tags cuda` 构建执行 `-type benchmark -algo all`（NVRTC 路径，GPU 处于 P0 加速状态、约 2.0 GHz，批大小按空闲显存选择），机器与上面 CPU 表相同（i7-6700K 单线程）。CPU 列重复上面各表的单线程数值，最后一列为 GPU 吞吐除以 CPU 吞吐（小于 1x 表示 GPU 更慢）。跨次运行波动约 ±30%。
+2026-12-27 用 `-tags cuda` 构建执行 `-type benchmark`（逐算法运行或 `-algo all`，NVRTC 路径，GPU 处于 P0 加速状态、约 2.0 GHz，批大小按空闲显存选择），机器与上面 CPU 表相同（i7-6700K 单线程）。CPU 列重复上面各表的单线程数值，最后一列为 GPU 吞吐除以 CPU 吞吐（小于 1x 表示 GPU 更慢）。跨次运行波动约 ±30%。
 
 | 算法 | CPU H/s | GPU H/s | GPU/CPU |
 | --- | ---: | ---: | ---: |
@@ -349,33 +349,33 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `rx/arq` | 1131.7 | 806.6 | 0.71x |
 | `rx/sfx` | 193.9 | 107.4 | 0.55x |
 | `rx/keva` | 221.6 | 195.5 | 0.88x |
-| `cn/0` | 15.8 | 541.43 | 34.3x |
-| `cn/1` | 15.9 | 542.73 | 34.1x |
-| `cn/2` | 15.0 | 276.79 | 18.5x |
-| `cn/r` | 2.9 | 152.32 | 52.5x |
-| `cn/fast` | 30.9 | 954.75 | 30.9x |
-| `cn/half` | 27.6 | 512.71 | 18.6x |
-| `cn/xao` | 9.1 | 291.65 | 32.1x |
-| `cn/rto` | 16.6 | 541.22 | 32.6x |
-| `cn/rwz` | 21.6 | 358.59 | 16.6x |
-| `cn/zls` | 20.5 | 356.61 | 17.4x |
-| `cn/double` | 7.6 | 142.12 | 18.7x |
-| `cn-lite/0` | 47.5 | 1083.39 | 22.8x |
-| `cn-lite/1` | 47.8 | 1064.52 | 22.3x |
-| `cn-heavy/0` | 9.5 | 445.86 | 46.9x |
-| `cn-heavy/tube` | 9.4 | 445.41 | 47.4x |
-| `cn-heavy/xhv` | 10.2 | 445.75 | 43.7x |
-| `cn-pico` | 222.9 | 2552.31 | 11.5x |
-| `cn-pico/tlo` | 214.5 | 2567.07 | 12.0x |
-| `cn/ccx` | 13.1 | 863.65 | 65.9x |
-| `cn/gpu` | 0.25 | 173.96 | 695.8x |
-| `cn/upx2` | 321.7 | 9311.85 | 29.0x |
-| `cn/gr-dark` | 67.2 | 2066.92 | 30.8x |
-| `cn/gr-dark-lite` | 73.0 | 2110.76 | 28.9x |
-| `cn/gr-fast` | 16.9 | 950.17 | 56.2x |
-| `cn/gr-lite` | 28.0 | 1050.24 | 37.5x |
-| `cn/gr-turtle` | 157.2 | 4174.90 | 26.6x |
-| `cn/gr-turtle-lite` | 163.6 | 4154.25 | 25.4x |
+| `cn/0` | 15.8 | 576.2 | 36.5x |
+| `cn/1` | 15.9 | 576.0 | 36.2x |
+| `cn/2` | 15.0 | 304.8 | 20.3x |
+| `cn/r` | 2.9 | 199.8 | 68.9x |
+| `cn/fast` | 30.9 | 1036.6 | 33.5x |
+| `cn/half` | 27.6 | 571.3 | 20.7x |
+| `cn/xao` | 9.1 | 304.6 | 33.5x |
+| `cn/rto` | 16.6 | 575.6 | 34.7x |
+| `cn/rwz` | 21.6 | 396.1 | 18.3x |
+| `cn/zls` | 20.5 | 396.3 | 19.3x |
+| `cn/double` | 7.6 | 156.2 | 20.6x |
+| `cn-lite/0` | 47.5 | 1174.6 | 24.7x |
+| `cn-lite/1` | 47.8 | 1175.4 | 24.6x |
+| `cn-heavy/0` | 9.5 | 523.2 | 55.1x |
+| `cn-heavy/tube` | 9.4 | 522.4 | 55.6x |
+| `cn-heavy/xhv` | 10.2 | 523.1 | 51.3x |
+| `cn-pico` | 222.9 | 3305.0 | 14.8x |
+| `cn-pico/tlo` | 214.5 | 3300.0 | 15.4x |
+| `cn/ccx` | 13.1 | 1007.2 | 76.9x |
+| `cn/gpu` | 0.25 | 400.1 | 1600x |
+| `cn/upx2` | 321.7 | 11884.4 | 36.9x |
+| `cn/gr-dark` | 67.2 | 2318.7 | 34.5x |
+| `cn/gr-dark-lite` | 73.0 | 2343.0 | 32.1x |
+| `cn/gr-fast` | 16.9 | 1038.7 | 61.5x |
+| `cn/gr-lite` | 28.0 | 1171.4 | 41.8x |
+| `cn/gr-turtle` | 157.2 | 4616.1 | 29.4x |
+| `cn/gr-turtle-lite` | 163.6 | 4640.4 | 28.4x |
 | `argon2/chukwa` | 531.3 | 4605.38 | 8.7x |
 | `argon2/chukwav2` | 206.5 | 1633.27 | 7.9x |
 | `argon2/wrkz` | 731.6 | 6961.19 | 9.5x |

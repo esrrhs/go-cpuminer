@@ -770,6 +770,32 @@ NiceHash：
 - 实测（GTX 1070，NVRTC，P0 约 2 GHz）：`rx/0` 67.46 → 107.0 H/s（1.59 倍）、`rx/wow` 67.98 → 194.2 H/s（2.86 倍）、`rx/arq` 277.12 → 806.6 H/s（2.91 倍）、`rx/sfx` 67.26 → 107.4 H/s（1.60 倍）、`rx/keva` 68.44 → 195.5 H/s（2.86 倍）。
 - 限制：仍是每哈希单线程解释器，共享内存把 GTX 1070 的常驻线程限制在 352/SM；warp 内 42 条指令的 switch 分歧、FP64 定向舍入的软件除法/开方与随机显存访问延迟仍是主要开销，`rx/0` 与 `rx/sfx` 的批大小受约 2 GiB dataset 与每线程 2 MiB scratchpad 限制无法继续增大。
 
+## 阶段 25：优化 CUDA 内核性能（CryptoNight）
+
+背景：阶段 16/17 的 CryptoNight 内核把 `cn/gpu` 主循环 16 组 `gpu_single_wrap` 全部内联，主循环展开到约 4.5 万条指令（约 729 KiB），超出指令缓存；批大小只按显存取 2 的幂（8 GB 卡对 2 MiB 变体 2048、对 4 MiB heavy 1024、小 scratchpad 4096），既没考虑每 SM 常驻线程上限（GTX 1070 上 4096 会让部分 SM 跑第二波），也没充分利用空闲显存（2 MiB 只用了约 4 GiB，heavy 只用了 4 GiB）。
+
+要做的事：
+
+- 重写 `cn/gpu` 主循环：把 16 组计算改为 `#pragma unroll 1` 的 4×4 嵌套循环，用常量表保存每组的浮点常数与寄存器置换，按组选择输入、输出与累加；`gpu_rot_bytes` 用 64 位移位实现跨 u4 的字节旋转；`cn_keccakf` 标记 `__forceinline__`。重新生成 compute_61 内嵌 PTX。
+- 主机按占用率与显存共同选批：`cnOccupancyBlocks` 用设备属性（每 SM 共享内存、寄存器、线程与块上限）估算每 SM 常驻块数（64 线程 block、9280 字节共享内存、按 240 寄存器估算，GTX 1070 为 4 块）；模块加载后用 `cudaOccupancyMaxActiveBlocksPerMultiprocessor` 取三个内核的最小值回填。`cnBatchForMem` 在保留 1 GiB 余量的前提下取显存可容纳线程数与常驻线程上限（块数 × SM × 64）的较小值，再在“填满可用块”和“按 SM 均分块”两种候选里按经验吞吐模型（总块数 / 最忙 SM 线程数^0.3）选优，批大小不再要求整除 32768。GTX 1070 上 2 MiB 取 2880、1 MiB 及更小取 3840、4 MiB heavy 取 1536。
+- `workerjob.go` 增加 `remainingReserve()`，worker 批循环用 `count = min(batch, remainingReserve())`，批大小不必再整除 32768 也能在 nonce 预留块边界不重不漏。
+- 新增 `hash/cuda_cn_batch_test.go`（占用率估算与批大小选择）、`workerjob_test.go` 的剩余预留测试与 `cuda_worker_test.go` 的 `cn/upx2` 预留边界测试。
+
+验收：
+
+- 全部 27 个 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体、6 个 `cn/gr-*`）的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致。
+- GPU worker 在批大小不整除 32768 时跨预留边界 nonce 连续且哈希正确。
+- `go test ./...` 与 `go test -tags cuda ./...` 全部通过；`-type benchmark` 对比迭代 5 基线。
+
+### 阶段 25 进展
+
+- 内核：`hash/cn_cuda.cu` 的 `cn_gpu_main_loop` 改为 4×4 循环（常量表 `CN_GPU_CNT`、`CN_GPU_PERM`），`cn_keccakf` 改为 `__forceinline__`；`cn_cuda.ptx` 从约 2.65 MiB 降到约 816 KiB，ptxas（compute_61）报告 `cn_gpu_hash` 230 寄存器、400 字节栈、9280 字节静态共享内存，`cn_ccx_hash` 206 寄存器，`cn_variant_hash` 221 寄存器。
+- 主机：`hash/cuda.go` 增加 `cnOccupancyBlocks`、`cnBatchScore` 与新的 `cnBatchForMem`，模块加载后用占用率 API 回填 `cnOccBlocks`；GTX 1070 上批大小 `cn/gpu`/`cn/ccx` 等 2 MiB 变体 2880、1 MiB 与 256 KiB 等小 scratchpad 3840、4 MiB `cn-heavy/*` 1536。
+- worker：`workerjob.go` 增加 `remainingReserve()`，`worker.go` 的 GPU 批循环按 `min(batch, remaining)` 取哈希数，支持任意批大小。
+- 测试：NVRTC 路径 `TestCN*` 79.58 秒通过，`CPUMINER_CUDA_NO_NVRTC=1` 内嵌 PTX 路径 71.52 秒通过；`TestCnOccupancyBlocks`、`TestCnBatchForMem`、`TestWorkerJobRemainingReserve` 与 `TestCNUpx2GPUWorkerReserveBoundary`（跨 32768 nonce 预留边界）通过。
+- 实测（GTX 1070，NVRTC，P0 约 2 GHz，逐算法 benchmark，取两次采样均值）：`cn/gpu` 173.96 → 400.1 H/s（2.30 倍）、`cn/ccx` 863.65 → 1007.2 H/s（1.17 倍）；经典变体 `cn/0` 541.43 → 576.2、`cn/r` 152.32 → 199.8（1.31 倍）、`cn/fast` 954.75 → 1036.6、`cn-lite/0` 1083.39 → 1174.6、`cn-heavy/0` 445.86 → 523.2（1.17 倍）、`cn-pico` 2552.31 → 3305.0（1.30 倍）；`cn/upx2` 9311.85 → 11884.4（1.28 倍）；`cn/gr-*` 950–4175 → 1039–4640 H/s。整体比迭代 5 基线快 1.06–2.30 倍。
+- 限制：`cn/gpu` 主循环仍需逐组浮点除法，`cn/ccx` 与 heavy 受显存随机访问带宽限制；`cn/gpu` 单哈希延迟仍约 6.6 秒，依赖批并行；4 MiB `cn-heavy/*` 批大小受显存限制（8 GB 卡 1536 约 6 GiB），再大就会溢出到系统内存（1920 时实测降到 156 H/s）。
+
 ### 全算法 CUDA 实测（迭代 5 基线，2026-12-27）
 
 `-tags cuda` 构建执行 `-type benchmark -algo all`（NVRTC，GPU 处于 P0 加速状态、约 2.0 GHz，批大小按空闲显存选择）；CPU 列为同一颗 i7-6700K 的单线程数值（2026-12-20），倍数为 GPU/CPU。跨次运行波动约 ±30%。
@@ -867,8 +893,9 @@ NiceHash：
 23. 阶段 22：CUDA 支持 GhostRider。
 24. 阶段 23：CUDA 支持 RandomX。
 25. 阶段 24：优化 CUDA 内核性能（RandomX）。
+26. 阶段 25：优化 CUDA 内核性能（CryptoNight）。
 
-阶段 0–24 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–25 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -899,6 +926,7 @@ NiceHash：
 | 22 CUDA GhostRider | 完成 | 2026-12-26：新增 `hash/ghostrider_cuda.cu` + 内嵌 compute_61 PTX（约 3.5 MiB），移植 15 个核心哈希并新增 `ghostrider_core` 内核；通用 CN 内核增加 `perSlot` 输入模式，环形缓冲衔接 3 个 CN 轮与 3 组核心轮；两个参考头与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；GTX 1070 内嵌 PTX 批 1024 约 474 H/s，2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz）批 1024 实测 1042.04 H/s（CPU 36.4 H/s，约 28.6 倍）。 |
 | 23 CUDA RandomX | 完成 | 2026-12-27：新增 `hash/randomx_cuda.cu` + 内嵌 compute_61 PTX（约 621 KiB），逐位移植 BLAKE2b、软件 AES、VM 编译与 42 条指令解释器；仅 full-memory 模式，约 2 GiB dataset 固定在显存中，scratchpad 槽位 L3 + 约 6.3 KiB，批大小按显存最多 2048；五个变体的单哈希与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz，批 2048）实测 `rx/arq` 277.12 H/s、`rx/0` 67.46 H/s、`rx/wow` 67.98 H/s、`rx/sfx` 67.26 H/s、`rx/keva` 68.44 H/s，为 CPU 的 0.24–0.39 倍（慢 2.6–4.1 倍；此前 P8 低功耗、批 1024 时 `rx/arq` 约 150 H/s），定位为覆盖型卸载路径；light 模式与非固定 VM 配置仍在 CPU。 |
 | 24 CUDA 性能（RandomX） | 完成 | 2026-12-27：RandomX 寄存器文件从局部内存移到共享内存（每线程 264 字节步长、block 32、动态共享 8448 字节），AES/密钥/频率表改从只读全局常量读取；批大小按显存与每 SM 常驻块数共同决定，GTX 1070 常驻上限 5280 线程（11 块/SM），`rx/arq`/`rx/wow`/`rx/keva` 批 4096，`rx/0`/`rx/sfx` 批 2048；重新生成约 614 KiB 内嵌 PTX（ptxas 128 寄存器、416 字节栈）。NVRTC 与内嵌 PTX 两条路径五个变体逐位一致（175.45 秒 / 159.98 秒）。实测 `rx/0` 107.0 H/s（1.59 倍）、`rx/wow` 194.2（2.86 倍）、`rx/arq` 806.6（2.91 倍）、`rx/sfx` 107.4（1.60 倍）、`rx/keva` 195.5（2.86 倍）。 |
+| 25 CUDA 性能（CryptoNight） | 完成 | 2026-12-27：`cn/gpu` 主循环改为 4×4 紧凑循环，`cn_keccakf` 强制内联，内嵌 PTX 从约 2.65 MiB 降到约 816 KiB（ptxas：`cn_gpu_hash` 230 寄存器、400 字节栈、9280 字节共享内存）；批大小按显存（1 GiB 余量）、每 SM 常驻块数（GTX 1070 为 4）与 SM 均衡选择，2 MiB 变体 2880、1 MiB 及更小 3840、4 MiB heavy 1536；worker 增加 `remainingReserve()` 支持不整除 32768 的批大小。NVRTC 与内嵌 PTX 两条路径 27 个 CN 算法逐位一致（79.58 秒 / 71.52 秒），`cn/upx2` 跨预留边界测试通过。实测 `cn/gpu` 400.1 H/s（2.30 倍）、`cn/ccx` 1007.2（1.17 倍）、`cn/r` 199.8（1.31 倍）、`cn-heavy/0` 523.2（1.17 倍）、`cn-pico` 3305.0（1.30 倍）、`cn/upx2` 11884.4（1.28 倍），整体 1.06–2.30 倍。 |
 
 ## 下一轮候选（阶段 24 起）
 

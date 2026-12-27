@@ -35,7 +35,7 @@ Optional CUDA build (KawPow, CryptoNight, Argon2, AstroBWT, VerusHash, yespower/
 go build -tags cuda
 ```
 
-The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; CryptoNight keeps one scratchpad per hash in VRAM (sized by the variant: 128 KiB to 4 MiB) and chooses a batch size (power of two, 256-4096) from free VRAM, so an 8 GB card gets 2048 hashes for 2 MiB variants and 1024 for `cn-heavy/*` (about 4 GiB either way). Argon2 keeps its 256 KiB or 1 MiB memory blocks per hash in the same shared scratchpad and picks a batch of up to 8192 hashes from free VRAM. AstroBWT needs about 10.3 MiB of workspace per hash (two stages of Salsa20 bytes plus two index arrays), so its batch is at most 512 hashes (about 5.1 GiB) on an 8 GB card and shrinks with free VRAM. VerusHash keeps a 9472-byte key workspace per hash (the 8832-byte CLHash key plus 640 bytes of keyed round constants) and batches up to 4096 hashes (about 37 MiB) on an 8 GB card; it uses software AES T-tables and CLMUL on GPUs without hardware AES. yespower/yescrypt keep the S-box slices (8 KiB for yespower 0.5, 96 KiB for yespower 1.0), the b/x blocks and the N*r*128-byte V array per hash (2 MiB to 16 MiB), so their batch size shrinks with VRAM from 1024 down (1024 for r=8/N=2048, 512 for r=32/N=2048 and r=16/N=4096, 256 for N=4096/r=32 on an 8 GB card, keeping a 1.5 GiB margin). GhostRider keeps a 64-byte ring per round and per hash (18 rounds) and uses the largest GhostRider CN scratchpad (2 MiB) per hash for its three CN rounds, batching up to 1024 hashes (about 2 GiB). RandomX runs in full-memory mode only: the ~2 GiB dataset is pinned in VRAM and replaced when the seed or variant changes, and each hash needs a scratchpad slot (L3 plus the 4 KiB compiled program and 2.2 KiB entropy buffers, about L3 + 6.1 KiB). Each thread keeps its 256-byte register file in shared memory (32-thread blocks, 264-byte stride, 8448 bytes of dynamic shared memory), and the batch size is the largest power of two up to 8192 that fits both next to the dataset with a 768 MiB margin and within the kernel's resident thread capacity (11 blocks per SM, 5280 threads, on a GTX 1070), so an 8 GB card gets 4096 for `rx/arq`/`rx/wow`/`rx/keva` and 2048 for `rx/0`/`rx/sfx`; light mode (`-rx-light`) and VM configurations other than the fixed ones compiled into the kernel stay on the CPU. All of them fall back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
+The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; CryptoNight keeps one scratchpad per hash in VRAM (sized by the variant: 128 KiB to 4 MiB) and chooses a batch size from free VRAM (with a 1 GiB margin), the resident thread limit and SM balance, so an 8 GB GTX 1070 runs 2880 hashes per launch for 2 MiB variants, 3840 for 1 MiB and smaller scratchpads, and 1536 for 4 MiB `cn-heavy/*`. Argon2 keeps its 256 KiB or 1 MiB memory blocks per hash in the same shared scratchpad and picks a batch of up to 8192 hashes from free VRAM. AstroBWT needs about 10.3 MiB of workspace per hash (two stages of Salsa20 bytes plus two index arrays), so its batch is at most 512 hashes (about 5.1 GiB) on an 8 GB card and shrinks with free VRAM. VerusHash keeps a 9472-byte key workspace per hash (the 8832-byte CLHash key plus 640 bytes of keyed round constants) and batches up to 4096 hashes (about 37 MiB) on an 8 GB card; it uses software AES T-tables and CLMUL on GPUs without hardware AES. yespower/yescrypt keep the S-box slices (8 KiB for yespower 0.5, 96 KiB for yespower 1.0), the b/x blocks and the N*r*128-byte V array per hash (2 MiB to 16 MiB), so their batch size shrinks with VRAM from 1024 down (1024 for r=8/N=2048, 512 for r=32/N=2048 and r=16/N=4096, 256 for N=4096/r=32 on an 8 GB card, keeping a 1.5 GiB margin). GhostRider keeps a 64-byte ring per round and per hash (18 rounds) and uses the largest GhostRider CN scratchpad (2 MiB) per hash for its three CN rounds, batching up to 1024 hashes (about 2 GiB). RandomX runs in full-memory mode only: the ~2 GiB dataset is pinned in VRAM and replaced when the seed or variant changes, and each hash needs a scratchpad slot (L3 plus the 4 KiB compiled program and 2.2 KiB entropy buffers, about L3 + 6.1 KiB). Each thread keeps its 256-byte register file in shared memory (32-thread blocks, 264-byte stride, 8448 bytes of dynamic shared memory), and the batch size is the largest power of two up to 8192 that fits both next to the dataset with a 768 MiB margin and within the kernel's resident thread capacity (11 blocks per SM, 5280 threads, on a GTX 1070), so an 8 GB card gets 4096 for `rx/arq`/`rx/wow`/`rx/keva` and 2048 for `rx/0`/`rx/sfx`; light mode (`-rx-light`) and VM configurations other than the fixed ones compiled into the kernel stay on the CPU. All of them fall back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
 
 Cross-compile all platforms and zip artifacts:
 
@@ -276,7 +276,7 @@ With `-tags cuda` all five variants also run on the GPU in full-memory mode (dat
 | `cn/gr-turtle` | 157.2 | GhostRider round only, not a pool algorithm |
 | `cn/gr-turtle-lite` | 163.6 | GhostRider round only, not a pool algorithm |
 
-With `-tags cuda`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds) hashes on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps one scratchpad in VRAM sized by the variant (2 MiB for standard CryptoNight, 1 MiB for lite, 4 MiB for heavy, 256-512 KiB for pico and `cn/gr-*`); the batch size is chosen from free VRAM (2048 hashes, 4 GiB, on an 8 GB card for 2 MiB variants; 1024 for 4 MiB `cn-heavy/*`). The generic kernel is a direct port of gohome's CryptoNight implementations, covering variant 1/2 tweaks, heavy init and implode, the reversed shuffle, rto/xhv tweaks and the height-dependent `cn/r` random math program. Measured on a GTX 1070 (8 GB, compute 6.1, NVRTC, GPU boost about 2.0 GHz, 2026-12-27 full benchmark): `cn/ccx` 863.65 H/s (CPU 13.1 H/s, 65.9x) and `cn/gpu` 173.96 H/s (CPU 0.25 H/s, 695.8x); the 18 classic variants reach 11.5-52.5x the CPU (`cn/0` 541.43, `cn/r` 152.32, `cn/fast` 954.75, `cn-lite/0` 1083.39, `cn-heavy/0` 445.86, `cn-pico` 2552.31 H/s), `cn/upx2` reaches 9311.85 H/s (29.0x), and the six `cn/gr-*` rounds reach 950-4175 H/s (25.4-56.2x); the full per-algorithm table is at the end of this section. If VRAM is too low or a kernel fails, the miner logs the reason once and falls back to the CPU.
+With `-tags cuda`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds) hashes on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps one scratchpad in VRAM sized by the variant (2 MiB for standard CryptoNight, 1 MiB for lite, 4 MiB for heavy, 256-512 KiB for pico and `cn/gr-*`); the batch size is chosen from free VRAM (with a 1 GiB margin), the resident thread limit and SM balance, so an 8 GB GTX 1070 runs 2880 hashes per launch for 2 MiB variants, 3840 for 1 MiB and smaller scratchpads, and 1536 for 4 MiB `cn-heavy/*`. The `cn/gpu` kernel loops over the 16 main-loop groups in a compact code path (230 registers, 9280 bytes of static shared memory, 400-byte stack), and the generic kernel is a direct port of gohome's CryptoNight implementations, covering variant 1/2 tweaks, heavy init and implode, the reversed shuffle, rto/xhv tweaks and the height-dependent `cn/r` random math program. Measured on a GTX 1070 (8 GB, compute 6.1, NVRTC, GPU boost about 2.0 GHz, 2026-12-27 targeted per-algorithm benchmark): `cn/ccx` 1007.2 H/s (CPU 13.1 H/s, 76.9x) and `cn/gpu` 400.1 H/s (CPU 0.25 H/s, 1600x); the 18 classic variants reach 14.8-69.0x the CPU (`cn/0` 576.2, `cn/r` 199.8, `cn/fast` 1036.6, `cn-lite/0` 1174.6, `cn-heavy/0` 523.2, `cn-pico` 3305 H/s), `cn/upx2` reaches 11,884 H/s (36.9x), and the six `cn/gr-*` rounds reach 1039-4640 H/s (28.4-61.5x), 1.06-2.30x faster than the previous kernel and batch selection; the full per-algorithm table is at the end of this section. If VRAM is too low or a kernel fails, the miner logs the reason once and falls back to the CPU.
 
 #### Argon2
 
@@ -342,7 +342,7 @@ With `-tags cuda`, `kawpow/rvn` and all CryptoNight variants (classic, `cn/gpu`,
 
 ### CUDA GPU throughput (GTX 1070)
 
-Measured on 2026-12-27 with a `-tags cuda` build (`-type benchmark -algo all`, NVRTC path, GPU in P0 boost around 2.0 GHz, batch size chosen from free VRAM) on the same machine as the CPU tables above (i7-6700K, single thread). The CPU column repeats the single-thread numbers above; the last column is GPU throughput divided by CPU throughput (below 1x means the GPU is slower). Run-to-run spread is about ±30%.
+Measured on 2026-12-27 with a `-tags cuda` build (`-type benchmark`, per-algorithm or `-algo all`, NVRTC path, GPU in P0 boost around 2.0 GHz, batch size chosen from free VRAM) on the same machine as the CPU tables above (i7-6700K, single thread). The CPU column repeats the single-thread numbers above; the last column is GPU throughput divided by CPU throughput (below 1x means the GPU is slower). Run-to-run spread is about ±30%.
 
 | Algorithm | CPU H/s | GPU H/s | GPU/CPU |
 | --- | ---: | ---: | ---: |
@@ -351,33 +351,33 @@ Measured on 2026-12-27 with a `-tags cuda` build (`-type benchmark -algo all`, N
 | `rx/arq` | 1131.7 | 806.6 | 0.71x |
 | `rx/sfx` | 193.9 | 107.4 | 0.55x |
 | `rx/keva` | 221.6 | 195.5 | 0.88x |
-| `cn/0` | 15.8 | 541.43 | 34.3x |
-| `cn/1` | 15.9 | 542.73 | 34.1x |
-| `cn/2` | 15.0 | 276.79 | 18.5x |
-| `cn/r` | 2.9 | 152.32 | 52.5x |
-| `cn/fast` | 30.9 | 954.75 | 30.9x |
-| `cn/half` | 27.6 | 512.71 | 18.6x |
-| `cn/xao` | 9.1 | 291.65 | 32.1x |
-| `cn/rto` | 16.6 | 541.22 | 32.6x |
-| `cn/rwz` | 21.6 | 358.59 | 16.6x |
-| `cn/zls` | 20.5 | 356.61 | 17.4x |
-| `cn/double` | 7.6 | 142.12 | 18.7x |
-| `cn-lite/0` | 47.5 | 1083.39 | 22.8x |
-| `cn-lite/1` | 47.8 | 1064.52 | 22.3x |
-| `cn-heavy/0` | 9.5 | 445.86 | 46.9x |
-| `cn-heavy/tube` | 9.4 | 445.41 | 47.4x |
-| `cn-heavy/xhv` | 10.2 | 445.75 | 43.7x |
-| `cn-pico` | 222.9 | 2552.31 | 11.5x |
-| `cn-pico/tlo` | 214.5 | 2567.07 | 12.0x |
-| `cn/ccx` | 13.1 | 863.65 | 65.9x |
-| `cn/gpu` | 0.25 | 173.96 | 695.8x |
-| `cn/upx2` | 321.7 | 9311.85 | 29.0x |
-| `cn/gr-dark` | 67.2 | 2066.92 | 30.8x |
-| `cn/gr-dark-lite` | 73.0 | 2110.76 | 28.9x |
-| `cn/gr-fast` | 16.9 | 950.17 | 56.2x |
-| `cn/gr-lite` | 28.0 | 1050.24 | 37.5x |
-| `cn/gr-turtle` | 157.2 | 4174.90 | 26.6x |
-| `cn/gr-turtle-lite` | 163.6 | 4154.25 | 25.4x |
+| `cn/0` | 15.8 | 576.2 | 36.5x |
+| `cn/1` | 15.9 | 576.0 | 36.2x |
+| `cn/2` | 15.0 | 304.8 | 20.3x |
+| `cn/r` | 2.9 | 199.8 | 68.9x |
+| `cn/fast` | 30.9 | 1036.6 | 33.5x |
+| `cn/half` | 27.6 | 571.3 | 20.7x |
+| `cn/xao` | 9.1 | 304.6 | 33.5x |
+| `cn/rto` | 16.6 | 575.6 | 34.7x |
+| `cn/rwz` | 21.6 | 396.1 | 18.3x |
+| `cn/zls` | 20.5 | 396.3 | 19.3x |
+| `cn/double` | 7.6 | 156.2 | 20.6x |
+| `cn-lite/0` | 47.5 | 1174.6 | 24.7x |
+| `cn-lite/1` | 47.8 | 1175.4 | 24.6x |
+| `cn-heavy/0` | 9.5 | 523.2 | 55.1x |
+| `cn-heavy/tube` | 9.4 | 522.4 | 55.6x |
+| `cn-heavy/xhv` | 10.2 | 523.1 | 51.3x |
+| `cn-pico` | 222.9 | 3305.0 | 14.8x |
+| `cn-pico/tlo` | 214.5 | 3300.0 | 15.4x |
+| `cn/ccx` | 13.1 | 1007.2 | 76.9x |
+| `cn/gpu` | 0.25 | 400.1 | 1600x |
+| `cn/upx2` | 321.7 | 11884.4 | 36.9x |
+| `cn/gr-dark` | 67.2 | 2318.7 | 34.5x |
+| `cn/gr-dark-lite` | 73.0 | 2343.0 | 32.1x |
+| `cn/gr-fast` | 16.9 | 1038.7 | 61.5x |
+| `cn/gr-lite` | 28.0 | 1171.4 | 41.8x |
+| `cn/gr-turtle` | 157.2 | 4616.1 | 29.4x |
+| `cn/gr-turtle-lite` | 163.6 | 4640.4 | 28.4x |
 | `argon2/chukwa` | 531.3 | 4605.38 | 8.7x |
 | `argon2/chukwav2` | 206.5 | 1633.27 | 7.9x |
 | `argon2/wrkz` | 731.6 | 6961.19 | 9.5x |

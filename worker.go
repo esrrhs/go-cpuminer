@@ -52,9 +52,13 @@ func (w *Worker) start() {
 			if batch := hash.GPUBatchSize(algo); batch > 0 && job.size >= 40 {
 				n0 := wj.nonce0()
 				n1 := wj.nonce1()
-				hashes, mixes, ok := cy.SumMixBatch(wj.blob()[:job.size], algo, job.height, job.seed, batch, job.nonceOffset())
+				count := batch
+				if rem := wj.remainingReserve(); rem < count {
+					count = rem
+				}
+				hashes, mixes, ok := cy.SumMixBatch(wj.blob()[:job.size], algo, job.height, job.seed, count, job.nonceOffset())
 				if ok {
-					for i := 0; i < batch; i++ {
+					for i := 0; i < count; i++ {
 						if !w.nextRound(wj) {
 							break
 						}
