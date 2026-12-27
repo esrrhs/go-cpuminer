@@ -474,6 +474,12 @@ struct RxRegs {
 
 static_assert(sizeof(RxRegs) == 256, "RxRegs must be 256 bytes");
 
+// rx_smem holds one 256-byte register file per thread, padded to 264 bytes so
+// that 64-bit accesses by consecutive threads spread across shared memory
+// banks. The host launches blockDim.x = 32 with blockDim.x * 264 bytes of
+// dynamic shared memory.
+extern __shared__ u8 rx_smem[];
+
 __device__ __forceinline__ double rx_add(double a, double b, u32 mode) {
     switch (mode & 3u) {
     case 0: return __dadd_rn(a, b);
@@ -864,23 +870,23 @@ __device__ void rx_hash_one(const u8 *blob, u32 blobLen, int nonceOffset, u32 no
 
     rx_fill_aes1rx4(hs, pad, l3, gen1Keys, enc, dec);
 
-    RxRegs regs;
+    RxRegs *regsp = (RxRegs *)(rx_smem + (u64)threadIdx.x * 264ULL);
     u32 fprc = 0;
     for (u32 chain = 0; chain + 1u < progCount; chain++) {
-        rx_run(&regs, pad, buf, prog, progSize, l1, l2, l3, dsBase, dsExtra, progIter,
+        rx_run(regsp, pad, buf, prog, progSize, l1, l2, l3, dsBase, dsExtra, progIter,
                freq, fill4Keys, enc, dec, dataset, &fprc, hs);
-        rx_b2b_sum512((u8 *)hs, (const u8 *)&regs, 256u);
+        rx_b2b_sum512((u8 *)hs, (const u8 *)regsp, 256u);
     }
-    rx_run(&regs, pad, buf, prog, progSize, l1, l2, l3, dsBase, dsExtra, progIter,
+    rx_run(regsp, pad, buf, prog, progSize, l1, l2, l3, dsBase, dsExtra, progIter,
            freq, fill4Keys, enc, dec, dataset, &fprc, hs);
 
     u32 st[16];
     rx_hash_aes1rx4(st, pad, l3, hash1State, hash1XKeys, enc, dec);
     for (int i = 0; i < 8; i++) {
-        regs.A[i / 2][i % 2] = __longlong_as_double((s64)((const u64 *)st)[i]);
+        regsp->A[i / 2][i % 2] = __longlong_as_double((s64)((const u64 *)st)[i]);
     }
 
-    rx_b2b_sum256(out, (const u8 *)&regs, 256u);
+    rx_b2b_sum256(out, (const u8 *)regsp, 256u);
 }
 
 // ---- kernel ----
@@ -894,33 +900,23 @@ extern "C" __global__ void randomx_hash(
     int wow,
     const u8 *consts,
     u8 *scratch, u8 *out) {
-    __shared__ u32 s_enc[1024];
-    __shared__ u32 s_dec[1024];
-    __shared__ u32 s_keys[104];
-    __shared__ u8 s_freq[256];
-
-    const u32 *c32 = (const u32 *)consts;
-    for (int i = (int)threadIdx.x; i < 1024; i += (int)blockDim.x) {
-        s_enc[i] = c32[i];
-        s_dec[i] = c32[1024 + i];
-    }
-    for (int i = (int)threadIdx.x; i < 104; i += (int)blockDim.x) {
-        s_keys[i] = c32[2048 + i];
-    }
-    const u8 *freqSrc = consts + 8608 + (wow ? 256 : 0);
-    for (int i = (int)threadIdx.x; i < 256; i += (int)blockDim.x) {
-        s_freq[i] = freqSrc[i];
-    }
-    __syncthreads();
-
     u32 slot = blockIdx.x * blockDim.x + threadIdx.x;
     if (slot >= count) {
         return;
     }
 
+    // The AES tables, keys and frequency table stay in the read-only global
+    // constants buffer so that shared memory is available to the register
+    // files; the tables are small enough to live in L1.
+    const u32 *c32 = (const u32 *)consts;
+    const u32 *enc = c32;
+    const u32 *dec = c32 + 1024;
+    const u32 *keys = c32 + 2048;
+    const u8 *freq = consts + 8608 + (wow ? 256 : 0);
+
     u64 slotStride = (u64)l3 + (u64)progSize * 16ULL + 2176ULL;
     u8 *base = scratch + (u64)slot * slotStride;
     rx_hash_one(blob, blobLen, nonceOffset, nonceBase + slot, dataset,
                 l1, l2, l3, dsBase, dsExtra, progCount, progIter, progSize,
-                wow, s_keys, s_freq, s_enc, s_dec, base, out + (u64)slot * 32ULL);
+                wow, keys, freq, enc, dec, base, out + (u64)slot * 32ULL);
 }

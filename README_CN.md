@@ -33,7 +33,7 @@ go build
 go build -tags cuda
 ```
 
-CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），按空闲显存选择批大小（2 的幂 256–4096），8 GB 显卡对 2 MiB 变体取 2048、对 4 MiB 的 `cn-heavy/*` 取 1024（都约 4 GiB）。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。VerusHash 每个哈希保留 9472 字节 key 工作区（8832 字节 CLHash key 加 640 字节 keyed 轮常量），8 GB 显卡上最多 4096 个哈希一批（约 37 MiB）；在没有硬件 AES 的显卡上使用软件 AES T 表与 CLMUL。yespower/yescrypt 每个哈希保留 S 盒片（yespower 0.5 为 8 KiB，yespower 1.0 为 96 KiB）、b/x 块以及 N*r*128 字节的 V 数组（2 MiB 到 16 MiB），批大小随空闲显存从 1024 递减（8 GB 显卡上 r=8/N=2048 取 1024，r=32/N=2048 与 r=16/N=4096 取 512，N=4096/r=32 取 256，并保留 1.5 GiB 余量）。GhostRider 每个哈希保留每轮 64 字节、共 18 轮的环形缓冲，并在三个 CN 轮中使用最大的 GhostRider CN 工作区（2 MiB），8 GB 显卡上最多 1024 个哈希一批（约 2 GiB）。RandomX 只支持 full-memory 模式：约 2 GiB 的 dataset 固定在显存中，seed 或变体变化时替换；每个哈希需要一份 scratchpad 槽位（L3 加上编译后的程序和熵缓冲，约 L3 + 2.2 KiB），批大小取不超过 2048、能与 dataset 一起放下并保留 768 MiB 余量的最大 2 的幂（8 GB 显卡取 2048）；light 模式（`-rx-light`）以及内核固定编译选项之外的 VM 配置留在 CPU。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
+CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），按空闲显存选择批大小（2 的幂 256–4096），8 GB 显卡对 2 MiB 变体取 2048、对 4 MiB 的 `cn-heavy/*` 取 1024（都约 4 GiB）。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。VerusHash 每个哈希保留 9472 字节 key 工作区（8832 字节 CLHash key 加 640 字节 keyed 轮常量），8 GB 显卡上最多 4096 个哈希一批（约 37 MiB）；在没有硬件 AES 的显卡上使用软件 AES T 表与 CLMUL。yespower/yescrypt 每个哈希保留 S 盒片（yespower 0.5 为 8 KiB，yespower 1.0 为 96 KiB）、b/x 块以及 N*r*128 字节的 V 数组（2 MiB 到 16 MiB），批大小随空闲显存从 1024 递减（8 GB 显卡上 r=8/N=2048 取 1024，r=32/N=2048 与 r=16/N=4096 取 512，N=4096/r=32 取 256，并保留 1.5 GiB 余量）。GhostRider 每个哈希保留每轮 64 字节、共 18 轮的环形缓冲，并在三个 CN 轮中使用最大的 GhostRider CN 工作区（2 MiB），8 GB 显卡上最多 1024 个哈希一批（约 2 GiB）。RandomX 只支持 full-memory 模式：约 2 GiB 的 dataset 固定在显存中，seed 或变体变化时替换；每个哈希需要一份 scratchpad 槽位（L3 加上 4 KiB 编译后程序和 2.2 KiB 熵缓冲，约 L3 + 6.1 KiB）。每线程的 256 字节寄存器文件放在共享内存（32 线程 block、264 字节步长、动态共享内存 8448 字节），AES/密钥/频率表从只读全局常量读取；批大小取同时满足“与 dataset 一起放下并保留 768 MiB 余量”和“不超过内核常驻线程上限”（GTX 1070 每 SM 11 块、共 5280 线程）的最大 2 的幂（上限 8192），8 GB 显卡上 `rx/arq`/`rx/wow`/`rx/keva` 取 4096，`rx/0`/`rx/sfx` 取 2048；light 模式（`-rx-light`）以及内核固定编译选项之外的 VM 配置留在 CPU。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
 
 交叉编译各平台并打包：
 
@@ -235,7 +235,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `rx/sfx` | 193.9 | Safex Cash；无可用公开矿池 |
 | `rx/keva` | 221.6 | Keva；无可用公开矿池 |
 
-使用 `-tags cuda` 时五个变体也可以在 GPU 上以 full-memory 模式计算（dataset 在显存中，每批最多 2048 个哈希，与 CPU 逐位一致）。2026-12-27 在测试用 GTX 1070 上的全量 benchmark 中，GPU 实测 `rx/arq` 277.12 H/s、`rx/0` 67.46 H/s、`rx/wow` 67.98 H/s、`rx/sfx` 67.26 H/s、`rx/keva` 68.44 H/s，约为上表 CPU 单线程数值的 0.24–0.39 倍（慢 2.6–4.1 倍），因为内核是每哈希单线程、受延迟限制的解释器；定位为补齐 CUDA 覆盖的卸载路径，而不是加速路径。
+使用 `-tags cuda` 时五个变体也可以在 GPU 上以 full-memory 模式计算（dataset 在显存中，与 CPU 逐位一致）。内核把每线程寄存器文件放在共享内存，AES/密钥/频率表从只读全局常量读取；批大小同时受空闲显存与常驻线程数限制（8 GB 显卡上 `rx/arq`/`rx/wow`/`rx/keva` 取 4096，`rx/0`/`rx/sfx` 取 2048）。2026-12-27 在测试用 GTX 1070（NVRTC，P0 加速约 2.0 GHz）上实测：`rx/arq` 806.6 H/s、`rx/wow` 194.2 H/s、`rx/keva` 195.5 H/s、`rx/sfx` 107.4 H/s、`rx/0` 107.0 H/s，约为上表 CPU 单线程数值的 0.55–1.09 倍（比此前的局部内存内核快 1.59–2.91 倍）；仍是每哈希单线程、受延迟限制的解释器，定位为 CPU 的补充路径而非大幅加速。
 
 #### CryptoNight（经典）
 
@@ -334,7 +334,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | --- | ---: | --- |
 | `kawpow/rvn` | 48.4 | Ravencoin；CPU 回退路径，属于 GPU 算法 |
 
-用 `-tags cuda` 构建时，`kawpow/rvn` 与全部 CryptoNight 变体（经典、`cn/gpu`、`cn/ccx`、`cn/upx2`、`cn/gr-*`）改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0 下 KawPow 桌面有占用时约 0.83 MH/s、空闲时约 1.24 MH/s，约为 CPU 回退路径的 25500 倍；CryptoNight 数值见 CryptoNight 各节）；要求见 Ravencoin 一节。同一构建也会在 GPU 上运行 Argon2、AstroBWT、VerusHash、GhostRider、RandomX 与全部 yespower/yescrypt 变体。2026-12-27 在 GTX 1070（NVRTC，GPU 加速约 2.0 GHz）上的全量 benchmark 中：`gr` 1042.04 H/s（CPU 36.4 H/s，28.6 倍）、`verushash` 671632.25 H/s（111.7 倍）、`argon2/*` 7.9–9.5 倍、`yespower-tide` 424.72 H/s（4.6 倍）、`yescryptr8` 351.51 H/s（4.6 倍）、`yespower-bsty` 351.41 H/s（4.7 倍）、`yescrypt` 351.53 H/s（5.4 倍）、`yespower` 103.36 H/s（4.2 倍）、`yescryptr16` 80.06 H/s（4.5 倍）、`yespower-wavi` 26.52 H/s（2.6 倍），yespower/yescrypt 整体为表中 CPU 单线程数值的 2.6–5.4 倍；`astrobwt` 24.15 H/s（0.33 倍，低于 CPU），五个 RandomX 变体 67–277 H/s（0.24–0.39 倍，低于 CPU）。单哈希延迟较高，因为每个线程都在显存中访问自己的 S 盒与 V 数组（GhostRider 单哈希约 0.67 秒），GPU 路径依赖批并行。GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒。
+用 `-tags cuda` 构建时，`kawpow/rvn` 与全部 CryptoNight 变体（经典、`cn/gpu`、`cn/ccx`、`cn/upx2`、`cn/gr-*`）改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0 下 KawPow 桌面有占用时约 0.83 MH/s、空闲时约 1.24 MH/s，约为 CPU 回退路径的 25500 倍；CryptoNight 数值见 CryptoNight 各节）；要求见 Ravencoin 一节。同一构建也会在 GPU 上运行 Argon2、AstroBWT、VerusHash、GhostRider、RandomX 与全部 yespower/yescrypt 变体。2026-12-27 在 GTX 1070（NVRTC，GPU 加速约 2.0 GHz）上的全量 benchmark 中：`gr` 1042.04 H/s（CPU 36.4 H/s，28.6 倍）、`verushash` 671632.25 H/s（111.7 倍）、`argon2/*` 7.9–9.5 倍、`yespower-tide` 424.72 H/s（4.6 倍）、`yescryptr8` 351.51 H/s（4.6 倍）、`yespower-bsty` 351.41 H/s（4.7 倍）、`yescrypt` 351.53 H/s（5.4 倍）、`yespower` 103.36 H/s（4.2 倍）、`yescryptr16` 80.06 H/s（4.5 倍）、`yespower-wavi` 26.52 H/s（2.6 倍），yespower/yescrypt 整体为表中 CPU 单线程数值的 2.6–5.4 倍；`astrobwt` 24.15 H/s（0.33 倍，低于 CPU），五个 RandomX 变体 107–807 H/s（CPU 的 0.55–1.09 倍）。单哈希延迟较高，因为每个线程都在显存中访问自己的 S 盒与 V 数组（GhostRider 单哈希约 0.67 秒），GPU 路径依赖批并行。GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒。
 
 `verushash` 在把 Haraka 的 AES 轮换成 T 表之后从约 2730 H/s 提升到 6000 H/s 以上；`yescryptr16` 这一类内存困难的算法受标量吞吐限制，`pwxform` 占了七成以上时间，再往上需要 SIMD。
 
@@ -344,11 +344,11 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 
 | 算法 | CPU H/s | GPU H/s | GPU/CPU |
 | --- | ---: | ---: | ---: |
-| `rx/0` | 171.7 | 67.46 | 0.39x |
-| `rx/wow` | 178.2 | 67.98 | 0.38x |
-| `rx/arq` | 1131.7 | 277.12 | 0.24x |
-| `rx/sfx` | 193.9 | 67.26 | 0.35x |
-| `rx/keva` | 221.6 | 68.44 | 0.31x |
+| `rx/0` | 171.7 | 107.0 | 0.62x |
+| `rx/wow` | 178.2 | 194.2 | 1.09x |
+| `rx/arq` | 1131.7 | 806.6 | 0.71x |
+| `rx/sfx` | 193.9 | 107.4 | 0.55x |
+| `rx/keva` | 221.6 | 195.5 | 0.88x |
 | `cn/0` | 15.8 | 541.43 | 34.3x |
 | `cn/1` | 15.9 | 542.73 | 34.1x |
 | `cn/2` | 15.0 | 276.79 | 18.5x |

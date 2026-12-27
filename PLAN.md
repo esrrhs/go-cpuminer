@@ -1,4 +1,4 @@
-﻿# 算法与矿池接入计划
+# 算法与矿池接入计划
 
 本文是后续实现的执行依据。按阶段顺序做，上一阶段的验收通过后再进入下一阶段。
 
@@ -746,7 +746,31 @@ NiceHash：
 - 实测（GTX 1070）：2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz，批 2048）实测 `rx/arq` 277.12 H/s、`rx/0` 67.46 H/s、`rx/wow` 67.98 H/s、`rx/sfx` 67.26 H/s、`rx/keva` 68.44 H/s，为 CPU 单线程数值的 0.24–0.39 倍（慢 2.6–4.1 倍）。此前 GPU 处于 P8 低功耗（SM 607 MHz）、批 1024 时 `rx/arq` 约 150 H/s，单哈希延迟约 4 秒，`rx/0` 批 4 约 5.3 秒。内核为每哈希单线程解释器，受局部内存与依赖链延迟限制，吞吐低于 CPU，定位为补齐 CUDA 覆盖的卸载路径。
 - 限制：只支持 full-memory 模式，`-rx-light` 与内核固定选项之外的 VM 配置留在 CPU；dataset 仍在 CPU 构建后上传；批大小受约 2 GiB dataset 与每线程 scratchpad 显存限制（8 GB 卡最多 2048）。
 
-### 全算法 CUDA 实测（2026-12-27）
+## 阶段 24：优化 CUDA 内核性能（RandomX）
+
+背景：阶段 23 的 RandomX 内核把 256 字节寄存器文件放在局部内存，block 128 且批大小只按显存取 2 的幂（8 GB 卡最多 2048），五个变体都慢于 CPU（0.24–0.39 倍）。
+
+要做的事：
+
+- 寄存器文件改放共享内存：每线程 264 字节步长（256 字节加 8 字节对齐填充，避免 64 位访问落在同一 bank），block 改为 32 线程，动态共享内存 32 × 264 = 8448 字节；AES T 表、密钥与频率表改从只读全局常量缓冲区读取（表约 9 KiB，可驻留 L1），把共享内存全部留给寄存器文件。
+- 批大小改为同时受显存与常驻线程数限制：主机按设备属性（每 SM 共享内存、寄存器、线程与块上限）估算 RandomX 内核每 SM 常驻块数，常驻线程上限 = 块数 × SM 数 × 32；在保留 2 GiB dataset 与 768 MiB 余量的前提下，取不超过“显存可容纳线程数”和“常驻线程上限”的最大 2 的幂（上限 8192，仍整除 worker 的 nonce 预留块）。GTX 1070 上 `rx/arq`、`rx/wow`、`rx/keva` 批大小从 2048 提到 4096，`rx/0`、`rx/sfx` 因 2 MiB scratchpad 仍为 2048。
+- 重新生成 compute_61 内嵌 PTX（约 614 KiB）；`cuda_launch_randomx` 传入动态共享内存字节数，`cuda_occupancy` 支持动态共享内存参数并在模块加载后回填实际占用率。
+- 新增 `hash/cuda_rx_batch_test.go` 覆盖占用率估算与批大小选择。
+
+验收：
+
+- 五个变体的单哈希与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致。
+- `go test ./...` 与 `go test -tags cuda ./...` 全部通过；`-type benchmark` 对比阶段 23 数值。
+
+### 阶段 24 进展
+
+- 内核：`hash/randomx_cuda.cu` 的 `RxRegs` 仍在 256 字节布局上按字段访问，但基址改为 `extern __shared__` 中每线程 `threadIdx.x * 264` 字节；kernel 去掉共享内存表拷贝与 `__syncthreads`，常量直接从 `consts` 读取。ptxas（compute_61）报告 128 寄存器、416 字节栈、0 字节静态共享内存；`cudaOccupancyMaxActiveBlocksPerMultiprocessor` 在 GTX 1070 上给出每 SM 11 块（352 线程）。
+- 主机：`hash/cuda.go` 增加 `rxOccupancyBlocks` 与按 `slotStride` 计算的 `rxBatchForMem`，`gpuRandomXBatch` 与 `randomxHashBatch` 使用同一批大小；GTX 1070（15 SM、96 KiB 共享内存/SM）常驻上限 5280 线程，批大小 `rx/arq`/`rx/wow`/`rx/keva` 4096、`rx/0`/`rx/sfx` 2048。
+- 测试：NVRTC 路径 `TestCudaRandomX` 175.45 秒通过，`CPUMINER_CUDA_NO_NVRTC=1` 内嵌 PTX 路径 159.98 秒通过；`TestRxOccupancyBlocks`、`TestRxBatchForMem` 通过。
+- 实测（GTX 1070，NVRTC，P0 约 2 GHz）：`rx/0` 67.46 → 107.0 H/s（1.59 倍）、`rx/wow` 67.98 → 194.2 H/s（2.86 倍）、`rx/arq` 277.12 → 806.6 H/s（2.91 倍）、`rx/sfx` 67.26 → 107.4 H/s（1.60 倍）、`rx/keva` 68.44 → 195.5 H/s（2.86 倍）。
+- 限制：仍是每哈希单线程解释器，共享内存把 GTX 1070 的常驻线程限制在 352/SM；warp 内 42 条指令的 switch 分歧、FP64 定向舍入的软件除法/开方与随机显存访问延迟仍是主要开销，`rx/0` 与 `rx/sfx` 的批大小受约 2 GiB dataset 与每线程 2 MiB scratchpad 限制无法继续增大。
+
+### 全算法 CUDA 实测（迭代 5 基线，2026-12-27）
 
 `-tags cuda` 构建执行 `-type benchmark -algo all`（NVRTC，GPU 处于 P0 加速状态、约 2.0 GHz，批大小按空闲显存选择）；CPU 列为同一颗 i7-6700K 的单线程数值（2026-12-20），倍数为 GPU/CPU。跨次运行波动约 ±30%。
 
@@ -842,8 +866,9 @@ NiceHash：
 22. 阶段 21：CUDA 支持 yespower / yescrypt。
 23. 阶段 22：CUDA 支持 GhostRider。
 24. 阶段 23：CUDA 支持 RandomX。
+25. 阶段 24：优化 CUDA 内核性能（RandomX）。
 
-阶段 0–23 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–24 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -873,6 +898,7 @@ NiceHash：
 | 21 CUDA yespower/yescrypt | 完成 | 2026-12-26：新增 `hash/yespower_cuda.cu` + 内嵌 compute_61 PTX（约 1.4 MiB），逐位移植 SHA-256、PBKDF2、pwxform、Salsa20 与 smix1/smix2；每线程显存工作区含 S 盒片、b/x 块与 V 数组，批大小 256–1024；12 个变体的单哈希与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz）实测 `yespower-tide` 424.72 H/s（4.6 倍）、`yescrypt` 351.53 H/s（5.4 倍）、`yescryptr8` 351.51 H/s（4.6 倍）、`yespower-bsty` 351.41 H/s（4.7 倍）、`yespower` 103.36 H/s（4.2 倍）、`yespower-sugar` 105.01 H/s（4.0 倍）、`yespower-r16` 104.98 H/s（4.4 倍）、`yescryptr16` 80.06 H/s（4.5 倍）、`yespower-cryply` 80.83 H/s（4.1 倍）、`yespower-jagar` 34.82 H/s（2.9 倍）、`yescryptr32` 26.56 H/s（2.7 倍）、`yespower-wavi` 26.52 H/s（2.6 倍），整体为 CPU 的 2.6–5.4 倍。 |
 | 22 CUDA GhostRider | 完成 | 2026-12-26：新增 `hash/ghostrider_cuda.cu` + 内嵌 compute_61 PTX（约 3.5 MiB），移植 15 个核心哈希并新增 `ghostrider_core` 内核；通用 CN 内核增加 `perSlot` 输入模式，环形缓冲衔接 3 个 CN 轮与 3 组核心轮；两个参考头与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；GTX 1070 内嵌 PTX 批 1024 约 474 H/s，2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz）批 1024 实测 1042.04 H/s（CPU 36.4 H/s，约 28.6 倍）。 |
 | 23 CUDA RandomX | 完成 | 2026-12-27：新增 `hash/randomx_cuda.cu` + 内嵌 compute_61 PTX（约 621 KiB），逐位移植 BLAKE2b、软件 AES、VM 编译与 42 条指令解释器；仅 full-memory 模式，约 2 GiB dataset 固定在显存中，scratchpad 槽位 L3 + 约 6.3 KiB，批大小按显存最多 2048；五个变体的单哈希与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz，批 2048）实测 `rx/arq` 277.12 H/s、`rx/0` 67.46 H/s、`rx/wow` 67.98 H/s、`rx/sfx` 67.26 H/s、`rx/keva` 68.44 H/s，为 CPU 的 0.24–0.39 倍（慢 2.6–4.1 倍；此前 P8 低功耗、批 1024 时 `rx/arq` 约 150 H/s），定位为覆盖型卸载路径；light 模式与非固定 VM 配置仍在 CPU。 |
+| 24 CUDA 性能（RandomX） | 完成 | 2026-12-27：RandomX 寄存器文件从局部内存移到共享内存（每线程 264 字节步长、block 32、动态共享 8448 字节），AES/密钥/频率表改从只读全局常量读取；批大小按显存与每 SM 常驻块数共同决定，GTX 1070 常驻上限 5280 线程（11 块/SM），`rx/arq`/`rx/wow`/`rx/keva` 批 4096，`rx/0`/`rx/sfx` 批 2048；重新生成约 614 KiB 内嵌 PTX（ptxas 128 寄存器、416 字节栈）。NVRTC 与内嵌 PTX 两条路径五个变体逐位一致（175.45 秒 / 159.98 秒）。实测 `rx/0` 107.0 H/s（1.59 倍）、`rx/wow` 194.2（2.86 倍）、`rx/arq` 806.6（2.91 倍）、`rx/sfx` 107.4（1.60 倍）、`rx/keva` 195.5（2.86 倍）。 |
 
 ## 下一轮候选（阶段 24 起）
 
