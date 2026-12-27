@@ -258,7 +258,7 @@ With `-tags cuda` all five variants also run on the GPU in full-memory mode (dat
 | `cn-lite/1` | 47.8 | Kryptokrona consensus algorithm |
 | `cn-heavy/0` | 9.5 | no live pool |
 | `cn-heavy/tube` | 9.4 | no live pool |
-| `cn-heavy/xhv` | 10.2 | Haven; live pool at blo.pool-pay.com:3393 |
+| `cn-heavy/xhv` | 10.2 | Haven; live pool at blo.pool-pay.com:3393; GPU share accepted 2026-12-27 |
 | `cn-pico` | 222.9 | no live pool |
 | `cn-pico/tlo` | 214.5 | no live pool |
 
@@ -267,8 +267,8 @@ With `-tags cuda` all five variants also run on the GPU in full-memory mode (dat
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
 | `cn/ccx` | 13.1 | old Conceal hash; no live pool; GPU with `-tags cuda` |
-| `cn/gpu` | 0.25 | Conceal and Ryo; live pool verified 2026-12-20; GPU with `-tags cuda` |
-| `cn/upx2` | 321.7 | uPlexa and WrkzCoin |
+| `cn/gpu` | 0.25 | Conceal and Ryo; live pool verified 2026-12-20; GPU share accepted 2026-12-27; GPU with `-tags cuda` |
+| `cn/upx2` | 321.7 | uPlexa and WrkzCoin; GPU share accepted 2026-12-27 |
 | `cn/gr-dark` | 67.2 | GhostRider round only, not a pool algorithm |
 | `cn/gr-dark-lite` | 73.0 | GhostRider round only, not a pool algorithm |
 | `cn/gr-fast` | 16.9 | GhostRider round only, not a pool algorithm |
@@ -277,6 +277,8 @@ With `-tags cuda` all five variants also run on the GPU in full-memory mode (dat
 | `cn/gr-turtle-lite` | 163.6 | GhostRider round only, not a pool algorithm |
 
 With `-tags cuda`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds) hashes on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps one scratchpad in VRAM sized by the variant (2 MiB for standard CryptoNight, 1 MiB for lite, 4 MiB for heavy, 256-512 KiB for pico and `cn/gr-*`); the batch size is chosen from free VRAM (with a 1 GiB margin), the resident thread limit and SM balance, so an 8 GB GTX 1070 runs 2880 hashes per launch for 2 MiB variants, 3840 for 1 MiB and smaller scratchpads, and 1536 for 4 MiB `cn-heavy/*`. The `cn/gpu` kernel loops over the 16 main-loop groups in a compact code path (230 registers, 9280 bytes of static shared memory, 400-byte stack), and the generic kernel is a direct port of gohome's CryptoNight implementations, covering variant 1/2 tweaks, heavy init and implode, the reversed shuffle, rto/xhv tweaks and the height-dependent `cn/r` random math program. Measured on a GTX 1070 (8 GB, compute 6.1, NVRTC, GPU boost about 2.0 GHz, 2026-12-27 targeted per-algorithm benchmark): `cn/ccx` 1007.2 H/s (CPU 13.1 H/s, 76.9x) and `cn/gpu` 400.1 H/s (CPU 0.25 H/s, 1600x); the 18 classic variants reach 14.8-69.0x the CPU (`cn/0` 576.2, `cn/r` 199.8, `cn/fast` 1036.6, `cn-lite/0` 1174.6, `cn-heavy/0` 523.2, `cn-pico` 3305 H/s), `cn/upx2` reaches 11,884 H/s (36.9x), and the six `cn/gr-*` rounds reach 1039-4640 H/s (28.4-61.5x), 1.06-2.30x faster than the previous kernel and batch selection; the full per-algorithm table is at the end of this section. If VRAM is too low or a kernel fails, the miner logs the reason once and falls back to the CPU.
+
+Live pool check on 2026-12-27 with a `-tags cuda` build (GTX 1070, NVRTC, locally generated test addresses that are not stored in the repository): `blo.pool-pay.com:3393` (`cn-heavy/xhv`, diff 5000) 3/3 shares accepted at 486.4 H/s; `conceal.pool-pay.com:5200` (`cn/gpu`, diff 5000) 5/5 accepted at 240-288 H/s; `upx.pool-pay.com:3483` (`cn/upx2`, diff 5000-10000) 41 accepted plus 3 `Job expired` in-flight shares at job rotation, where 3 consecutive rejects made failover drop and redial the pool; `ryo.pool-pay.com:5900` (`cn/gpu`) accepted login and jobs; `pool.supportxmr.com:3333` (`rx/0`, diff 75000) accepted login and jobs, but its 30 s job rotation discards in-flight 19 s GPU batches, lowering the effective rate from the benchmarked 107 H/s to 34-68 H/s, with no share accepted in a 10-minute run (the pool closed the connection after about 5 minutes without shares and the miner reconnected automatically).
 
 #### Argon2
 

@@ -256,7 +256,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `cn-lite/1` | 47.8 | Kryptokrona 的共识算法 |
 | `cn-heavy/0` | 9.5 | 无可用矿池 |
 | `cn-heavy/tube` | 9.4 | 无可用矿池 |
-| `cn-heavy/xhv` | 10.2 | Haven；可用矿池 blo.pool-pay.com:3393 |
+| `cn-heavy/xhv` | 10.2 | Haven；可用矿池 blo.pool-pay.com:3393；2026-12-27 GPU 份额被接受 |
 | `cn-pico` | 222.9 | 无可用矿池 |
 | `cn-pico/tlo` | 214.5 | 无可用矿池 |
 
@@ -265,8 +265,8 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | 算法 | H/s | 说明 |
 | --- | ---: | --- |
 | `cn/ccx` | 13.1 | Conceal 旧哈希；无可用矿池；`-tags cuda` 可用 GPU |
-| `cn/gpu` | 0.25 | Conceal 与 Ryo；2026-12-20 实测有可用矿池；`-tags cuda` 可用 GPU |
-| `cn/upx2` | 321.7 | uPlexa 与 WrkzCoin |
+| `cn/gpu` | 0.25 | Conceal 与 Ryo；2026-12-20 实测有可用矿池；2026-12-27 GPU 份额被接受；`-tags cuda` 可用 GPU |
+| `cn/upx2` | 321.7 | uPlexa 与 WrkzCoin；2026-12-27 GPU 份额被接受 |
 | `cn/gr-dark` | 67.2 | 仅 GhostRider 的一轮，不是矿池算法 |
 | `cn/gr-dark-lite` | 73.0 | 仅 GhostRider 的一轮，不是矿池算法 |
 | `cn/gr-fast` | 16.9 | 仅 GhostRider 的一轮，不是矿池算法 |
@@ -275,6 +275,8 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `cn/gr-turtle-lite` | 163.6 | 仅 GhostRider 的一轮，不是矿池算法 |
 
 用 `-tags cuda` 构建后，全部 CryptoNight 算法（`cn/gpu`、`cn/ccx`、`cn/upx2`、18 个经典变体和 6 个 `cn/gr-*` 轮）走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希在显存中占一份按变体大小决定的 scratchpad（标准 CryptoNight 2 MiB、lite 1 MiB、heavy 4 MiB、pico 与 `cn/gr-*` 256–512 KiB）；批大小同时受空闲显存（保留 1 GiB 余量）、内核常驻线程上限与 SM 均衡约束，8 GB 的 GTX 1070 对 2 MiB 变体取 2880、对 1 MiB 及更小 scratchpad 取 3840、对 4 MiB 的 `cn-heavy/*` 取 1536。`cn/gpu` 内核把主循环的 16 组计算改为紧凑循环（230 寄存器、9280 字节静态共享内存、400 字节栈），通用内核逐项对齐 gohome 的 CryptoNight 实现，覆盖 variant 1/2 tweak、heavy 初始化与收尾、反向 shuffle、rto/xhv tweak，以及随高度生成的 `cn/r` 随机数学程序。GTX 1070（8 GB，compute 6.1，NVRTC，GPU 加速约 2.0 GHz，2026-12-27 逐算法 benchmark）实测 `cn/ccx` 1007.2 H/s（CPU 13.1 H/s，76.9 倍）、`cn/gpu` 400.1 H/s（CPU 0.25 H/s，1600 倍）；18 个经典变体为 CPU 的 14.8–69.0 倍（`cn/0` 576.2、`cn/r` 199.8、`cn/fast` 1036.6、`cn-lite/0` 1174.6、`cn-heavy/0` 523.2、`cn-pico` 3305 H/s），`cn/upx2` 11884 H/s（36.9 倍），6 个 `cn/gr-*` 轮为 1039–4640 H/s（28.4–61.5 倍），比上一版内核与批大小选择快 1.06–2.30 倍；逐算法完整数据见本节末尾的 GPU 实测表。显存不足或内核失败时会记录一次原因并回退 CPU。
+
+2026-12-27 用 `-tags cuda` 构建（GTX 1070，NVRTC，本地生成且未写入仓库的测试地址）做活池验证：`blo.pool-pay.com:3393`（`cn-heavy/xhv`，diff 5000）3/3 份额被接受，486.4 H/s；`conceal.pool-pay.com:5200`（`cn/gpu`，diff 5000）5/5 接受，240–288 H/s；`upx.pool-pay.com:3483`（`cn/upx2`，diff 5000–10000）41 个接受、3 个切任务时的在途份额返回 `Job expired`，连续 3 次拒绝触发 failover 断开重连；`ryo.pool-pay.com:5900`（`cn/gpu`）登录与任务正常；`pool.supportxmr.com:3333`（`rx/0`，diff 75000）登录与任务正常，但 30 秒任务轮换会丢弃在途 19 秒 GPU 批次，有效速度从 benchmark 的 107 H/s 降到 34–68 H/s，10 分钟内未命中份额（约 5 分钟无份额时池关闭连接，矿工自动重连）。
 
 #### Argon2
 
