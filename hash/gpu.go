@@ -1,9 +1,10 @@
 package hash
 
 // gpuBatchCount is the number of consecutive nonces hashed by one KawPow GPU
-// batch. It must divide kReserveCount (32768) so a batch never crosses a
-// worker's reserved nonce block, which keeps the batch path equivalent to
-// calling nextRound once per nonce.
+// batch and the upper bound for the other batch families. The worker caps
+// every batch at the nonces left in its reserved block, so a batch never
+// crosses a block boundary and the batch path stays equivalent to calling
+// nextRound once per nonce.
 const gpuBatchCount = 8192
 
 // cnCCXAlgo is Conceal's original CryptoNight variant; it has a CUDA kernel

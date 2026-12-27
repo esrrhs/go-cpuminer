@@ -1331,6 +1331,15 @@ func gpuCNBatchFor(algo string) int {
 	return cnBatchForMem(freeMiB, p.memBytes, smCount, occBlocks)
 }
 
+// releaseScratch frees the shared scratchpad buffer.
+func (st *cudaState) releaseScratch() {
+	if st.cnScratch != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnScratch))
+		st.cnScratch = 0
+		st.cnScratchCap = 0
+	}
+}
+
 // ensureScratch makes sure the shared GPU scratchpad buffer holds at least
 // needBytes. CryptoNight, Argon2 and later kernels reuse it with their own
 // layouts, so switching algorithms does not keep several large buffers alive.
@@ -1338,11 +1347,7 @@ func (st *cudaState) ensureScratch(needBytes uint64) error {
 	if st.cnScratch != 0 && st.cnScratchCap >= needBytes {
 		return nil
 	}
-	if st.cnScratch != 0 {
-		C.cuda_mem_free(C.ulonglong(st.cnScratch))
-		st.cnScratch = 0
-		st.cnScratchCap = 0
-	}
+	st.releaseScratch()
 	var free, total C.ulonglong
 	if code := int(C.cuda_mem_info(&free, &total)); code != 0 {
 		return cudaErr("cuMemGetInfo", code)
@@ -1405,7 +1410,7 @@ func (st *cudaState) cnHashBatch(blob []byte, algo string, height uint64, count 
 	if len(out) < count*32 {
 		return fmt.Errorf("cn output buffer %d < %d", len(out), count*32)
 	}
-	if err := st.ensureCNBuffers(p.memBytes, batch); err != nil {
+	if err := st.ensureCNBuffers(p.memBytes, count); err != nil {
 		return err
 	}
 	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {

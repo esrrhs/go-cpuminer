@@ -796,6 +796,30 @@ NiceHash：
 - 实测（GTX 1070，NVRTC，P0 约 2 GHz，逐算法 benchmark，取两次采样均值）：`cn/gpu` 173.96 → 400.1 H/s（2.30 倍）、`cn/ccx` 863.65 → 1007.2 H/s（1.17 倍）；经典变体 `cn/0` 541.43 → 576.2、`cn/r` 152.32 → 199.8（1.31 倍）、`cn/fast` 954.75 → 1036.6、`cn-lite/0` 1083.39 → 1174.6、`cn-heavy/0` 445.86 → 523.2（1.17 倍）、`cn-pico` 2552.31 → 3305.0（1.30 倍）；`cn/upx2` 9311.85 → 11884.4（1.28 倍）；`cn/gr-*` 950–4175 → 1039–4640 H/s。整体比迭代 5 基线快 1.06–2.30 倍。
 - 限制：`cn/gpu` 主循环仍需逐组浮点除法，`cn/ccx` 与 heavy 受显存随机访问带宽限制；`cn/gpu` 单哈希延迟仍约 6.6 秒，依赖批并行；4 MiB `cn-heavy/*` 批大小受显存限制（8 GB 卡 1536 约 6 GiB），再大就会溢出到系统内存（1920 时实测降到 156 H/s）。
 
+## 阶段 26：CUDA 健壮性测试与全量回归
+
+背景：阶段 24/25 改变了 RandomX/CryptoNight 的批大小与显存分配方式，需要覆盖无 CUDA 构建、运行时禁用 GPU、低显存、最大批边界与不同算法家族的 worker 路径，并确认纯 Go、CUDA NVRTC、CUDA 内嵌 PTX 三条路径全部通过。
+
+要做的事：
+
+- 新增无 CUDA 构建的回退测试（`hash/gpu_fallback_test.go`）：确认 `GPUAvailable`/`GPUDefault` 为 false、`SetGPU(true)` 报错、所有算法 `GPUAlgo`/`GPUBatchSize` 为空且 `SumMixBatch` 返回 false，CPU 单哈希正常。
+- 新增 CUDA 健壮性测试（`hash/cuda_batch_robustness_test.go`）：遍历全部 GPU 算法检查批大小在 1..8192 且拒绝 `batch+1` 与空批；对代表性家族（`cn/upx2`、`cn/ccx`、`cn-heavy/0`、`argon2/chukwa`、`verushash`、`gr`、`yescryptr8`）各跑满一个最大批并校验最后一个 nonce 的哈希与 CPU 一致；运行时禁用 GPU 后全部算法回到 CPU 且结果一致；把空闲显存改为 512 MiB 后批大小为 0 并回退 CPU。
+- 新增 worker 测试：`gr` 的 GPU 批处理（nonce 偏移 76）与禁用 GPU 时 worker 回退 CPU（`cuda_worker_test.go`）。
+- 修正测试暴露的显存问题：`cnHashBatch` 的共享 scratchpad 改为按本次实际 `count` 分配（原来按最大批分配，单哈希测试也会占 5.6 GiB，导致后续 KawPow/RandomX/满批测试显存不足）；`cudaState.releaseScratch` 供重新分配与满批测试收尾复用；满批测试放在 RandomX/KawPow 之前运行并在结束时释放 scratchpad。
+- 全量回归：纯 Go、CUDA NVRTC、CUDA 内嵌 PTX 三条路径分别跑 `go test ./...` / `go test -tags cuda ./...`。
+
+验收：
+
+- 三条测试路径全部通过，除既有跳过的 `TestRandomXFullMatchesLight`、`TestMiningLoopHashRate`、`TestMinerStability` 外没有跳过。
+- 阶段 24、25 的性能改动没有破坏任何算法与 worker 行为。
+
+### 阶段 26 进展
+
+- 测试：新增 `hash/gpu_fallback_test.go`、`hash/cuda_batch_robustness_test.go`、`TestGRGPUWorkerBatch`、`TestGPUWorkerFallback`；覆盖无 CUDA 回退、运行时禁用 GPU、512 MiB 低显存、全部 GPU 算法的批大小上限与 `batch+1` 拒绝、7 个代表家族最大批最后一个 nonce 的 CPU 逐位比对。
+- 修复：`hash/cuda.go` 的 `ensureCNBuffers` 在 `cnHashBatch` 中改为按实际 `count` 分配 scratchpad，新增 `releaseScratch` 复用释放逻辑；满批测试结束时释放共享 scratchpad，避免后续 KawPow/RandomX 显存不足。
+- 回归结果（2026-12-27，GTX 1070）：纯 Go `go test ./...` 主包 16.4 秒、hash 53.9 秒通过；CUDA NVRTC `go test -tags cuda ./hash` 506.0 秒、主包 73.3 秒通过；CUDA 内嵌 PTX（`CPUMINER_CUDA_NO_NVRTC=1`）hash 445.1 秒、主包 42.0 秒通过；纯 Go 与 CUDA 的 `go vet ./...` 均通过。
+- 限制：仍以单元测试与假矿池为主，没有在 CUDA 构建下对活矿池做份额提交验证；多块 GPU 仍只使用 `-gpu-device` 指定的一块。
+
 ### 全算法 CUDA 实测（迭代 5 基线，2026-12-27）
 
 `-tags cuda` 构建执行 `-type benchmark -algo all`（NVRTC，GPU 处于 P0 加速状态、约 2.0 GHz，批大小按空闲显存选择）；CPU 列为同一颗 i7-6700K 的单线程数值（2026-12-20），倍数为 GPU/CPU。跨次运行波动约 ±30%。
@@ -894,8 +918,9 @@ NiceHash：
 24. 阶段 23：CUDA 支持 RandomX。
 25. 阶段 24：优化 CUDA 内核性能（RandomX）。
 26. 阶段 25：优化 CUDA 内核性能（CryptoNight）。
+27. 阶段 26：CUDA 健壮性测试与全量回归。
 
-阶段 0–25 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+阶段 0–26 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
 
 ## 阶段记录
 
@@ -927,12 +952,14 @@ NiceHash：
 | 23 CUDA RandomX | 完成 | 2026-12-27：新增 `hash/randomx_cuda.cu` + 内嵌 compute_61 PTX（约 621 KiB），逐位移植 BLAKE2b、软件 AES、VM 编译与 42 条指令解释器；仅 full-memory 模式，约 2 GiB dataset 固定在显存中，scratchpad 槽位 L3 + 约 6.3 KiB，批大小按显存最多 2048；五个变体的单哈希与 4 个批内 nonce 在 NVRTC 与内嵌 PTX 两条路径均与 CPU 逐位一致；2026-12-27 全量 benchmark（NVRTC，P0 约 2 GHz，批 2048）实测 `rx/arq` 277.12 H/s、`rx/0` 67.46 H/s、`rx/wow` 67.98 H/s、`rx/sfx` 67.26 H/s、`rx/keva` 68.44 H/s，为 CPU 的 0.24–0.39 倍（慢 2.6–4.1 倍；此前 P8 低功耗、批 1024 时 `rx/arq` 约 150 H/s），定位为覆盖型卸载路径；light 模式与非固定 VM 配置仍在 CPU。 |
 | 24 CUDA 性能（RandomX） | 完成 | 2026-12-27：RandomX 寄存器文件从局部内存移到共享内存（每线程 264 字节步长、block 32、动态共享 8448 字节），AES/密钥/频率表改从只读全局常量读取；批大小按显存与每 SM 常驻块数共同决定，GTX 1070 常驻上限 5280 线程（11 块/SM），`rx/arq`/`rx/wow`/`rx/keva` 批 4096，`rx/0`/`rx/sfx` 批 2048；重新生成约 614 KiB 内嵌 PTX（ptxas 128 寄存器、416 字节栈）。NVRTC 与内嵌 PTX 两条路径五个变体逐位一致（175.45 秒 / 159.98 秒）。实测 `rx/0` 107.0 H/s（1.59 倍）、`rx/wow` 194.2（2.86 倍）、`rx/arq` 806.6（2.91 倍）、`rx/sfx` 107.4（1.60 倍）、`rx/keva` 195.5（2.86 倍）。 |
 | 25 CUDA 性能（CryptoNight） | 完成 | 2026-12-27：`cn/gpu` 主循环改为 4×4 紧凑循环，`cn_keccakf` 强制内联，内嵌 PTX 从约 2.65 MiB 降到约 816 KiB（ptxas：`cn_gpu_hash` 230 寄存器、400 字节栈、9280 字节共享内存）；批大小按显存（1 GiB 余量）、每 SM 常驻块数（GTX 1070 为 4）与 SM 均衡选择，2 MiB 变体 2880、1 MiB 及更小 3840、4 MiB heavy 1536；worker 增加 `remainingReserve()` 支持不整除 32768 的批大小。NVRTC 与内嵌 PTX 两条路径 27 个 CN 算法逐位一致（79.58 秒 / 71.52 秒），`cn/upx2` 跨预留边界测试通过。实测 `cn/gpu` 400.1 H/s（2.30 倍）、`cn/ccx` 1007.2（1.17 倍）、`cn/r` 199.8（1.31 倍）、`cn-heavy/0` 523.2（1.17 倍）、`cn-pico` 3305.0（1.30 倍）、`cn/upx2` 11884.4（1.28 倍），整体 1.06–2.30 倍。 |
+| 26 CUDA 健壮性测试 | 完成 | 2026-12-27：新增无 CUDA 回退测试、CUDA 满批/上限/禁用 GPU/低显存测试与 `gr`、回退 worker 测试；修复 CN scratchpad 按实际 `count` 分配并新增 `releaseScratch`，解决单哈希占用 5.6 GiB 导致后续测试显存不足的问题。三条路径全量通过：纯 Go 主包 16.4 秒、hash 53.9 秒；CUDA NVRTC hash 506.0 秒、主包 73.3 秒；CUDA 内嵌 PTX hash 445.1 秒、主包 42.0 秒；`go vet` 均通过。 |
 
-## 下一轮候选（阶段 24 起）
+## 下一轮候选（阶段 26 起）
 
 按价值排序，开工前先确认目标矿池或节点仍在运行：
 
-1. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
-2. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
-3. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。
-4. 优化 RandomX CUDA 内核：当前解释器把 256 字节寄存器文件放在局部内存且每指令走大 switch，单线程延迟约 4 秒；可把 8 个整数寄存器展开为显式变量（按索引分支访问）或放进共享内存，并提高每 SM 常驻 warp 数，目标把批吞吐提升一个数量级。
+1. CUDA 端到端矿池验证：在活池上用 `-tags cuda` 跑 `rx/0`（supportxmr）、`cn-heavy/xhv`（blo.pool-pay）与 `cn/gpu`（Conceal/Ryo 池若仍可用），确认登录、任务、GPU 批处理与份额接受；当前 CUDA 验收以单元测试与假矿池为主，`cn/gpu` 的 400 H/s 已具备实际可用性。
+2. CUDA 剩余性能短板：`astrobwt` 仍只有 24.15 H/s（CPU 的 0.33 倍），`yespower`/`yescrypt` 为 CPU 的 2.6–5.4 倍；可优化 AstroBWT 的排序与工作区复用、yespower 的 pwxform 与 S 盒访问，目标超过 CPU。
+3. RandomX CUDA 进一步优化：当前 352 线程/SM（受共享内存限制）、42 条指令 switch 的 warp 分歧、FP64 定向舍入的软件除法/开方是主要开销；可尝试 256 字节步长（约 +9% 常驻线程）、按 warp 拆解指令流或高频指令快速路径，目标接近或超过 CPU 单线程。
+4. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
+5. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
