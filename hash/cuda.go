@@ -335,9 +335,9 @@ int cuda_launch_astrobwt(void *fn, unsigned int grid, unsigned int block,
 
 int cuda_launch_verushash(void *fn, unsigned int grid, unsigned int block,
                           u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
-                          u32 count, u64 tables, u64 rc, u64 scratch, u64 out) {
+                          u32 count, int v23, u64 tables, u64 rc, u64 scratch, u64 out) {
 	cuda_ctx_set();
-	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count, &v23,
 	                 &tables, &rc, &scratch, &out };
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
@@ -1893,7 +1893,7 @@ func (st *cudaState) loadVerusModule() error {
 	return nil
 }
 
-func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, out []byte) error {
+func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, v23 bool, out []byte) error {
 	if len(blob) == 0 || len(blob) > 4096 {
 		return fmt.Errorf("verushash blob length %d out of range", len(blob))
 	}
@@ -1926,9 +1926,13 @@ func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, out
 	}
 	const block = 64
 	grid := (count + block - 1) / block
+	v23i := 0
+	if v23 {
+		v23i = 1
+	}
 	if code := int(C.cuda_launch_verushash(st.fnVerus, C.uint(grid), C.uint(block),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
-		C.uint(count), C.ulonglong(st.verusTEPtr), C.ulonglong(st.verusRCPtr),
+		C.uint(count), C.int(v23i), C.ulonglong(st.verusTEPtr), C.ulonglong(st.verusRCPtr),
 		C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
 		return cudaErr("cuLaunchKernel verushash_hash", code)
 	}
@@ -1951,7 +1955,8 @@ func gpuVerusBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool
 	if st == nil || st.verusFailed {
 		return false
 	}
-	if err := st.verusHashBatch(blob, count, nonceOffset, out); err != nil {
+	prepared, v23 := verusPrepareBlob(blob)
+	if err := st.verusHashBatch(prepared, count, nonceOffset, v23, out); err != nil {
 		st.verusFailed = true
 		st.verusErr = err
 		gpuVerusReadyOn.Store(false)

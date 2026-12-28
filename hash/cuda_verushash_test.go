@@ -49,3 +49,30 @@ func TestVerusHashGPUCudaBatchNonces(t *testing.T) {
 		}
 	}
 }
+
+func TestVerusHashGPUCudaV23RealBlock(t *testing.T) {
+	enableTestGPU(t)
+	h := New()
+	blob, err := hex.DecodeString(verusBlock4382500Header + "fd4005" + verusBlock4382500Solution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const batch = 4
+	const off = 140 + 3 + 1329 + 4
+	base := uint32(0x12345678)
+	binary.LittleEndian.PutUint32(blob[off:], base)
+	hashes, mixes, ok := h.SumMixBatch(blob, verusHashAlgo, 0, nil, batch, off)
+	if !ok || mixes != nil {
+		t.Fatalf("verushash v23 batch failed ok=%v mixes=%d", ok, len(mixes))
+	}
+	for i := 0; i < batch; i++ {
+		slot := append([]byte(nil), blob...)
+		binary.LittleEndian.PutUint32(slot[off:], base+uint32(i))
+		want := verusHash(slot)
+		got := hashes[i*32 : (i+1)*32]
+		if hex.EncodeToString(got) != hex.EncodeToString(want) {
+			t.Fatalf("verushash v23 slot %d nonce %x: got %x, want %x",
+				i, base+uint32(i), got, want)
+		}
+	}
+}

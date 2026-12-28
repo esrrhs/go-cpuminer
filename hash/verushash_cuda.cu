@@ -322,7 +322,7 @@ __device__ vu128 vh_lazy_length_hash(u64 keyLength, u64 length) {
     return vh_clmul_epi(v, v, 0x10);
 }
 
-__device__ u64 vh_clhash_sv22(vu128 *key, const u8 *buf64, const u32 *te) {
+__device__ u64 vh_clhash(vu128 *key, const u8 *buf64, const u32 *te, int v23) {
     vu128 b[4];
     for (int i = 0; i < 4; i++) {
         b[i] = vfrom_bytes(buf64 + i * 16);
@@ -519,14 +519,32 @@ __device__ u64 vh_clhash_sv22(vu128 *key, const u8 *buf64, const u32 *te) {
             break;
         }
         }
+        if (v23) {
+            const u64 pi = selector & 3ULL;
+            vu128 p = pbuf[pi];
+            vu128 q = pbuf[pi ^ 1ULL];
+            vu128 px = pbuf[pi ^ 2ULL];
+            vu128 qx = pbuf[pi ^ 3ULL];
+            vu128 rcst = {(u64)(it + 1), ~0ULL};
+
+            vu128 addp = vxor(vxor(p, qx), vxor(key[prand], key[prandex]));
+            vu128 clp = vh_clmul_epi(addp, addp, 0x10);
+            vu128 p2 = vxor(vxor(p, clp), rcst);
+
+            vu128 addq = vxor(vxor(q, px), p2);
+            vu128 clq = vh_clmul_epi(addq, addq, 0x10);
+
+            acc = vxor(acc, vxor(vxor(clp, clq), rcst));
+        }
     }
     acc = vxor(acc, vh_lazy_length_hash(1024, 64));
     return vh_precomp_reduction64(acc);
 }
 
 extern "C" __global__ void verushash_hash(const u8 *blob, u32 blobLen, int nonceOffset,
-                                          u32 nonceBase, u32 count, const u32 *tables,
-                                          const u8 *rcTable, u64 *scratch, u8 *out) {
+                                          u32 nonceBase, u32 count, int v23,
+                                          const u32 *tables, const u8 *rcTable, u64 *scratch,
+                                          u8 *out) {
     __shared__ u32 s_te[1024];
     __shared__ u8 s_rc[VH_RC_BYTES];
     for (int i = threadIdx.x; i < 1024; i += blockDim.x) {
@@ -597,7 +615,7 @@ extern "C" __global__ void verushash_hash(const u8 *blob, u32 blobLen, int nonce
         }
     }
 
-    u64 intermediate = vh_clhash_sv22(key, cur, s_te);
+    u64 intermediate = vh_clhash(key, cur, s_te, v23);
 
     // FillExtra<uint64_t>: repeat the 64-bit intermediate over the lanes.
     u8 ib[8];

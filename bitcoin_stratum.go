@@ -718,8 +718,62 @@ func (b *BStratum) buildVerusJob(vj *verusJob) (*Job, error) {
 	copy(blob[100:], ntime)
 	copy(blob[104:], bits)
 	copy(blob[108:], en1Raw)
-	blob = append(blob, extra...)
 
+	// V2_3 PBaaS solutions: the pool trims trailing zeroes from the daemon's
+	// 1344-byte solution and sends that prefix as extra. The share hash uses the
+	// full CompactSize-prefixed solution with the pool nonce in the last 15
+	// bytes (reserved tail), and the daemon clears non-canonical header fields
+	// and descriptor MMR roots before hashing. Keep the original solution for
+	// the submit while hashing the canonical form.
+	solVer := uint32(0)
+	if len(extra) >= 4 {
+		solVer = binary.LittleEndian.Uint32(extra[:4])
+	}
+	if solVer > 6 {
+		if len(extra) > 1344 {
+			return nil, fmt.Errorf("verus extra too long: %d", len(extra))
+		}
+		solution := make([]byte, 1344)
+		copy(solution, extra)
+		copy(solution[1329:1333], en1Raw)
+
+		submitSolution := make([]byte, 3+1344)
+		copy(submitSolution[:3], []byte{0xfd, 0x40, 0x05})
+		copy(submitSolution[3:], solution)
+
+		clearHeader := make([]byte, verusHeaderSize)
+		copy(clearHeader[0:4], version)
+		copy(clearHeader[100:104], ntime)
+		hashSolution := append([]byte(nil), solution...)
+		for i := 8; i < 72; i++ {
+			hashSolution[i] = 0
+		}
+		hashBlob := make([]byte, 0, verusHeaderSize+3+1344)
+		hashBlob = append(hashBlob, clearHeader...)
+		hashBlob = append(hashBlob, 0xfd, 0x40, 0x05)
+		hashBlob = append(hashBlob, hashSolution...)
+
+		job := &Job{}
+		job.id = vj.id
+		job.algorithm = b.alg
+		job.noncePos = verusHeaderSize + 3 + 1329 + 4
+		job.verusExtra = vj.extra
+		job.verusSoln = hex.EncodeToString(submitSolution)
+		if !job.setBlob(hex.EncodeToString(hashBlob)) {
+			return nil, fmt.Errorf("set blob fail")
+		}
+		if targetHex != "" {
+			if !job.setTarget(targetHex) {
+				return nil, fmt.Errorf("bad verus target %v", targetHex)
+			}
+		} else {
+			job.target = btcTarget(diff)
+			job.diff = toDiff(job.target)
+		}
+		return job, nil
+	}
+
+	blob = append(blob, extra...)
 	job := &Job{}
 	job.id = vj.id
 	job.algorithm = b.alg
@@ -907,8 +961,23 @@ func (b *BStratum) submitVerus(jr *JobResult) {
 	en2 := hex.EncodeToString(nb[:]) + strings.Repeat("0", 48)
 	ntime := hex.EncodeToString(jr.job.blob[100:104])
 
+	soln := jr.job.verusExtra
+	if jr.job.verusSoln != "" {
+		// Patch the 4-byte little-endian nonce into the full solution template.
+		// verusSoln holds hex(CompactSize || solution); noncePos is in blob
+		// coordinates, so subtract the 140-byte header.
+		nonceHex := fmt.Sprintf("%02x%02x%02x%02x", byte(jr.nonce), byte(jr.nonce>>8),
+			byte(jr.nonce>>16), byte(jr.nonce>>24))
+		off := (jr.job.noncePos - verusHeaderSize) * 2
+		if off >= 0 && off+8 <= len(jr.job.verusSoln) {
+			soln = jr.job.verusSoln[:off] + nonceHex + jr.job.verusSoln[off+8:]
+		} else {
+			soln = jr.job.verusSoln
+		}
+	}
+
 	id := b.submitID()
-	if err := b.write("mining.submit", id, []interface{}{b.user, jr.job.id, ntime, en2, jr.job.verusExtra}); err != nil {
+	if err := b.write("mining.submit", id, []interface{}{b.user, jr.job.id, ntime, en2, soln}); err != nil {
 		b.takeSubmit(id)
 		loggo.Error("BStratum verus submit fail %v", err)
 		atomic.AddUint32(&b.stat.submitJobFail, 1)

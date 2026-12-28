@@ -33,7 +33,7 @@ go build
 go build -tags cuda
 ```
 
-CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），批大小同时受空闲显存（保留 1 GiB 余量）、内核常驻线程上限与 SM 均衡约束，8 GB 的 GTX 1070 对 2 MiB 变体取 2880、对 1 MiB 及更小 scratchpad 取 3840、对 4 MiB 的 `cn-heavy/*` 取 1536。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。VerusHash 每个哈希保留 9472 字节 key 工作区（8832 字节 CLHash key 加 640 字节 keyed 轮常量），8 GB 显卡上最多 4096 个哈希一批（约 37 MiB）；在没有硬件 AES 的显卡上使用软件 AES T 表与 CLMUL。yespower/yescrypt 每个哈希保留 S 盒片（yespower 0.5 为 8 KiB，yespower 1.0 为 96 KiB）、b/x 块以及 N*r*128 字节的 V 数组（2 MiB 到 16 MiB），批大小随空闲显存从 1024 递减（8 GB 显卡上 r=8/N=2048 取 1024，r=32/N=2048 与 r=16/N=4096 取 512，N=4096/r=32 取 256，并保留 1.5 GiB 余量）。GhostRider 每个哈希保留每轮 64 字节、共 18 轮的环形缓冲，并在三个 CN 轮中使用最大的 GhostRider CN 工作区（2 MiB），8 GB 显卡上最多 1024 个哈希一批（约 2 GiB）。RandomX 只支持 full-memory 模式：约 2 GiB 的 dataset 固定在显存中，seed 或变体变化时替换；每个哈希需要一份 scratchpad 槽位（L3 加上 4 KiB 编译后程序和 2.2 KiB 熵缓冲，约 L3 + 6.1 KiB）。每线程的 256 字节寄存器文件放在共享内存（32 线程 block、264 字节步长、动态共享内存 8448 字节），AES/密钥/频率表从只读全局常量读取；批大小取同时满足“与 dataset 一起放下并保留 768 MiB 余量”和“不超过内核常驻线程上限”（GTX 1070 每 SM 11 块、共 5280 线程）的最大 2 的幂（上限 8192），8 GB 显卡上 `rx/arq`/`rx/wow`/`rx/keva` 取 4096，`rx/0`/`rx/sfx` 取 2048；light 模式（`-rx-light`）以及内核固定编译选项之外的 VM 配置留在 CPU。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
+CUDA 构建在编译时需要 cgo 和 C 编译器。运行时动态加载 `nvcuda.dll` / `libcuda.so.1`，只依赖 NVIDIA 驱动；如果系统里有 NVRTC（通过 `CPUMINER_NVRTC` 指定或安装了 CUDA Toolkit），启动时会按当前显卡架构编译内核，否则回退到内嵌的 compute_61 PTX。设置 `CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。KawPow 按 8192 个 nonce 一批计算；CryptoNight 每个哈希在显存中占一份 scratchpad（按变体为 128 KiB 到 4 MiB），批大小同时受空闲显存（保留 1 GiB 余量）、内核常驻线程上限与 SM 均衡约束，8 GB 的 GTX 1070 对 2 MiB 变体取 2880、对 1 MiB 及更小 scratchpad 取 3840、对 4 MiB 的 `cn-heavy/*` 取 1536。Argon2 复用同一块共享 scratchpad 存放每个哈希的 256 KiB 或 1 MiB 内存块，按空闲显存最多取 8192 个哈希一批。AstroBWT 每个哈希需要约 10.3 MiB 工作区（两阶段 Salsa20 数据加两个索引数组），8 GB 显卡上最多 512 个哈希一批（约 5.1 GiB），并随空闲显存缩减。VerusHash 每个哈希保留 9472 字节 key 工作区（8832 字节 CLHash key 加 640 字节 keyed 轮常量），8 GB 显卡上最多 4096 个哈希一批（约 37 MiB）；在没有硬件 AES 的显卡上使用软件 AES T 表与 CLMUL。yespower/yescrypt 每个哈希保留 S 盒片（yespower 0.5 为 8 KiB，yespower 1.0 为 96 KiB）、b/x 块以及 N*r*128 字节的 V 数组（2 MiB 到 16 MiB），批大小按空闲显存减去 1 GiB 余量计算并限制在 4096（8 GB 显卡上 r=8/N=2048 约 3079，r=32/N=2048 约 770，r=16/N=4096 约 772，N=4096/r=32 约 386；使用 32 线程 block，不足 480 个哈希时改用 16 线程 block）。内核把 pwxform 标量保留在寄存器，S 盒与 b/x 块用 uint4 访问，并使用滚动 SHA-256 调度和快速 PBKDF2 路径。GhostRider 每个哈希保留每轮 64 字节、共 18 轮的环形缓冲，并在三个 CN 轮中使用最大的 GhostRider CN 工作区（2 MiB），8 GB 显卡上最多 1024 个哈希一批（约 2 GiB）。RandomX 只支持 full-memory 模式：约 2 GiB 的 dataset 固定在显存中，seed 或变体变化时替换；每个哈希需要一份 scratchpad 槽位（L3 加上 4 KiB 编译后程序和 2.2 KiB 熵缓冲，约 L3 + 6.1 KiB）。每线程的 256 字节寄存器文件放在共享内存（32 线程 block、264 字节步长、动态共享内存 8448 字节），编译后的程序按批转置存放，使同一 pc 的线程能连续取指；解释器把每条 VM 指令唯一可能的一次 scratchpad 读取提到 opcode switch 之外，并预取下一条指令；批大小向下取 32 的倍数，同时满足“与 dataset 一起放下并保留 480 MiB 余量”和“不超过内核常驻线程上限”（GTX 1070 每 SM 11 块、共 5280 线程），8 GB 显卡上 `rx/arq` 取 5280、`rx/wow`/`rx/keva` 取 4608、`rx/0`/`rx/sfx` 取 2304；light 模式（`-rx-light`）以及内核固定编译选项之外的 VM 配置留在 CPU。显存不足时都会回退 CPU。默认构建和发布矩阵仍是纯 Go，不启用 CUDA。
 
 交叉编译各平台并打包：
 
@@ -128,9 +128,9 @@ KawPow 在 CPU 上的作用是验证算法：单线程大约 70 H/s，与 GPU �
 ./go-cpuminer -server fnnc.pool-pay.com:4100 -user <你的 Fennec 钱包地址> -pass x -algo yescryptr16 -protocol bitcoin
 ```
 
-yescrypt 系列（`yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`）与 yespower 系列都走 Bitcoin Stratum。这类矿池下发的分片难度是比特币标准的 65536 倍，所以程序会先把 `mining.set_difficulty` 除以 65536 再算 target；不做这一步，提交的 share 会全部被拒。纯 Go 的 yescryptr16 单线程约 18 H/s，远低于 SIMD 矿工，适用场景是验证正确性而不是追求算力。
+yescrypt 系列（`yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`）与 yespower 系列都走 Bitcoin Stratum。这类矿池下发的分片难度是比特币标准的 65536 倍，所以程序会先把 `mining.set_difficulty` 除以 65536 再算 target；不做这一步，提交的 share 会全部被拒。在 amd64 上，纯 Go 构建现在用 AVX2 汇编内核（`internal/yespoweravx`，运行时 CPUID/XGETBV 检测，不支持 AVX2 或其他架构/平台时回退标量路径）执行 yescrypt 0.5 的 `pwxform` 热点，yescryptr16 单线程提升到约 49 H/s（每个哈希 20.3 ms），其他 yescrypt/yespower 0.5 变体约提升 1.8–2 倍；yespower 1.0 变体仍走标量路径。与专用 SIMD 矿工相比仍有差距，适用场景是验证正确性而不是追求算力。
 
-### Verus（VerusHash 2.2）
+### Verus（VerusHash 2.2 / 2.3）
 
 ```
 ./go-cpuminer -server <verus 矿池地址> -user <你的 Verus 钱包地址> -pass x -algo verushash -protocol verus
@@ -141,18 +141,20 @@ Verus 矿池也用 Stratum，但任务不是比特币任务：coinbase 与 merkl
 ```
 mining.notify: [job_id, version, prevhash, merkleroot, saplingroot, ntime, bits, clean, extra]
 mining.set_target: 32 字节大端份额 target（没有 mining.set_difficulty）
-mining.submit: [user, job_id, ntime, extranonce2, extra]
+mining.submit: [user, job_id, ntime, extranonce2, solution]
 ```
 
-参与哈希的内容是 140 字节头部加上矿池给的尾部数据：
+参与哈希的是完整序列化头部加 solution：
 
 ```
-version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
+version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) fd4005 solution(1344)
 ```
 
-所有哈希和数值字段都已按头部字节序给出，32 字节 nonce 由 subscribe 返回的 extranonce1（4 字节）与矿工自己的 extranonce2（28 字节）拼成，所以任务的计数器从偏移 112 开始，一个任务覆盖 2^32 个哈希。份额比较按小端 256 位整数，因此实现里只比较摘要的高 64 位。与 CryptoNote 池相比没有可变 nonce 偏移的 blob，与普通 Bitcoin Stratum 相比难度系数是 1。`-type benchmark -algo verushash` 在本机单线程约 6000 H/s，所以这是以正确性为先的实现，不追求速度。使用 `cuda` 构建并开启 `-gpu` 时，VerusHash 在 GPU 上批量计算，结果与 CPU 逐位一致（GTX 1070 配内嵌 compute_61 PTX 约 2 万 H/s）。
+当前 V2_3 PBaaS 任务中，`mining.notify` 的 `extra` 是 daemon 的 1344 字节 solution 去掉尾部零（在 `pool.verus.io:9999` 上实测为 281 字节）。矿工把它补齐回 1344 字节，将矿池 `extranonce1` 写入保留的 15 字节尾部（solution 字节 1329–1332），并在 solution 字节 1333–1336 放置 4 字节小端计数器，因此任务计数器在 blob 偏移 1476，一个任务覆盖 2^32 个哈希。`mining.submit` 提交完整的 `fd4005` + 1344 字节 solution（2694 个十六进制字符）；矿池自己重建头部（daemon nonce 不下发给矿工），并要求 `extranonce1` 出现在最后 15 字节中。对带 PBaaS 头部的 V2_3 区块，daemon/矿池哈希的是规范化副本：清除非规范头部字段（prevhash、merkle root、sapling root、bits、nonce）和描述符中的 MMR 根，保留 version、time、PBaaS 头部和 solution 尾部；当输入是 140+3+1344 的完整区块 blob 时 `verusHash` 会自动做这一清除。旧 V2_2 任务（solution 版本 <= 6）仍按 140 字节头部 + `extra` 布局，计数器在偏移 112。
 
-注意：用 Verus 主网区块 2000000（explorer.verus.io `/api/rawblock`）核对过区块哈希：140 字节头部后接带 CompactSize 前缀的 `nSolution`（`fd 40 05` + 1344 字节）能精确复现区块哈希并通过 target，不带前缀的直接拼接则不能（见 `hash/verus_realblock_test.go`）。当前主网的 solution 描述符版本是 9，节点会因此选择 VerusHash V2_3；本包只实现了 V2_2，与该区块及矿池时代的 solution 一致。矿池路径仍然按“头部 + 矿池尾部 `extra`”直接拼接哈希，而 pool.verus.io 当前的 `extra` 是 281 字节、描述符版本 9；活池上的份额接受尚未观察到，因此 `verushash` 的矿池挖矿仍按未验证对待。
+所有哈希和数值字段都已按头部字节序给出。份额比较按小端 256 位整数，因此实现里只比较摘要的高 64 位。`-type benchmark -algo verushash` 在本机单线程约 6000 H/s；使用 `cuda` 构建并开启 `-gpu` 时，VerusHash（V2_2 与 V2_3）在 GPU 上批量计算，结果与 CPU 逐位一致（GTX 1070 配内嵌 compute_61 PTX 约 665,000 H/s）。
+
+验证：主网区块 2000000（描述符版本 6，V2_2）和主网区块 4382500（描述符版本 9，带 3 个 PBaaS 头部，显示哈希 `000000000006209d7ad26f730eb8f1bc58c3b3f7c53e04486803b71af7f668f8`，bits `0x1b23d59b`）都能复现区块哈希并通过 target（见 `hash/verus_realblock_test.go`）。2026-12-28 用 `-tags cuda` 构建连接 `pool.verus.io:9999`（本地生成、未写入仓库的测试地址，share target `0000004000000000...`）实测 2/2 份额被接受、0 失败，速度约 598–619 kH/s；对故意不满足 target 的份额，矿池返回的 low difficulty share 值为 0.0002114350809988354，与本地摘要算出的 0.000211 一致，说明本地与矿池哈希一致。
 
 ### solo 模式（直连门罗节点）
 
@@ -189,7 +191,7 @@ docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpumin
 
 任务必须能放进固定缓冲区，放不下就直接丢弃，不会拿去哈希：
 
-- **Blob**：CryptoNote/RandomX/Argon2/AstroBWT 任务为 76 字节（nonce 在偏移 39，共 4 字节）；比特币头部 80 字节（nonce 在 76）；KawPow 为 40 字节（32 字节 header hash 加偏移 32 处的 8 字节 nonce）；Verus 头部 140 字节再加矿池给的尾部数据（32 字节 nonce 中偏移 112 起的 4 字节由矿工填充）。硬上限 `kMaxBlobSize = 4096` 字节，更长的任务直接丢弃。
+- **Blob**：CryptoNote/RandomX/Argon2/AstroBWT 任务为 76 字节（nonce 在偏移 39，共 4 字节）；比特币头部 80 字节（nonce 在 76）；KawPow 为 40 字节（32 字节 header hash 加偏移 32 处的 8 字节 nonce）；Verus V2_3 为 1487 字节（140 字节头部 + `fd4005` + 1344 字节 solution，4 字节 nonce 在偏移 1476 的 solution 保留尾部），旧 V2_2 为 140 字节头部加 `extra`、nonce 在偏移 112。硬上限 `kMaxBlobSize = 4096` 字节，更长的任务直接丢弃。
 - **Seed**：RandomX 系列固定 32 字节（`kMaxSeedSize = 32`）；没有合法 `seed_hash` 的 RandomX 任务会被丢弃。
 - **Nonce**：除 KawPow（8 字节）外都是 4 字节。任务可以覆盖 nonce 偏移（WrkzCoin 的布局用 73），NiceHash 的 CryptoNote 扩展会把序号掩到 3 字节。
 - **Target**：4 字节小端难度 target、8 字节原始 target，或 32 字节 target（KawPow 与 Verus）；比较时只看哈希高 64 位。
@@ -235,7 +237,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `rx/sfx` | 193.9 | Safex Cash；无可用公开矿池 |
 | `rx/keva` | 221.6 | Keva；无可用公开矿池 |
 
-使用 `-tags cuda` 时五个变体也可以在 GPU 上以 full-memory 模式计算（dataset 在显存中，与 CPU 逐位一致）。内核把每线程寄存器文件放在共享内存，AES/密钥/频率表从只读全局常量读取；批大小同时受空闲显存与常驻线程数限制（8 GB 显卡上 `rx/arq`/`rx/wow`/`rx/keva` 取 4096，`rx/0`/`rx/sfx` 取 2048）。2026-12-27 在测试用 GTX 1070（NVRTC，P0 加速约 2.0 GHz）上实测：`rx/arq` 806.6 H/s、`rx/wow` 194.2 H/s、`rx/keva` 195.5 H/s、`rx/sfx` 107.4 H/s、`rx/0` 107.0 H/s，约为上表 CPU 单线程数值的 0.55–1.09 倍（比此前的局部内存内核快 1.59–2.91 倍）；仍是每哈希单线程、受延迟限制的解释器，定位为 CPU 的补充路径而非大幅加速。
+使用 `-tags cuda` 时五个变体也可以在 GPU 上以 full-memory 模式计算（dataset 在显存中，与 CPU 逐位一致）。内核把每线程寄存器文件放在共享内存，把编译后的程序按批转置以实现连续取指，把每条 VM 指令唯一可能的一次 scratchpad 读取提到 opcode switch 之外，并预取下一条指令；批大小向下取 32 的倍数，受 480 MiB 显存余量与常驻线程上限约束（8 GB 显卡上 `rx/arq` 取 5280、`rx/wow`/`rx/keva` 取 4608、`rx/0`/`rx/sfx` 取 2304）。2026-12-28 在测试用 GTX 1070（内嵌 PTX，P0 加速约 2.0 GHz，GPU 空闲）上实测：`rx/arq` 1217.6 H/s、`rx/wow` 267.1 H/s、`rx/keva` 262.8 H/s、`rx/sfx` 170.1 H/s、`rx/0` 172.0 H/s，约为上表 CPU 单线程数值的 0.88–1.50 倍（`rx/0` 比此前内核快约 1.6 倍）；仍是每哈希单线程、受延迟限制的解释器，定位为 CPU 的补充路径而非大幅加速。
 
 #### CryptoNight（经典）
 
@@ -294,7 +296,7 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | --- | ---: | --- |
 | `astrobwt` | 72.3 | DERO |
 
-用 `-tags cuda` 构建后，`astrobwt` 走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希由一个 32 线程的 block 处理：Salsa20 生成在 block 内并行，CPU 的插入排序替换为等价的稳定 8 位 LSD 基数排序（复合键为 pos 处 8 字节窗口的高 43 位、pos+5 处 8 字节、pos 升序），SHA3-256 也在内核内完成。结果与 CPU 向量逐位一致；每个哈希约占 10.3 MiB 工作区，8 GB 显卡上批大小最多 512。GTX 1070（2026-12-27）实测 24.15 H/s，对比 CPU 单线程 72.3 H/s（0.33 倍，慢约 3 倍）。由于排序串行扫描较多且工作区大，GPU 吞吐低于 CPU，适合在 CPU 繁忙时卸载计算。
+用 `-tags cuda` 构建后，`astrobwt` 走 NVIDIA GPU（`-gpu=false` 关闭）。每个哈希由一个 256 线程的 block 处理（`__launch_bounds__(256, 2)`）：Salsa20 生成在 block 内并行，排序改为两遍 10 位桶排序加每 warp 低 10 位分组和插入排序，SHA3-256 由 block 主线程用标量寄存器 Keccak 完成。结果与 CPU 向量逐位一致；每个哈希约占 10.3 MiB 工作区，8 GB 显卡上批大小最多 512。GTX 1070（GPU 空闲，2026-12-28）实测 250.4 H/s，对比 CPU 单线程 72.3 H/s（3.46 倍，从此前的 24.15 H/s 提升）。
 
 #### GhostRider
 
@@ -306,29 +308,29 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 
 | 算法 | H/s | 说明 |
 | --- | ---: | --- |
-| `verushash` | 6011.4 | Verus（VRSC）；可用矿池 pool.verus.io:9999；CUDA 后端实测 671632.25 H/s（111.7 倍） |
+| `verushash` | 6011.4 | Verus（VRSC）；支持 V2_2 与 V2_3；可用矿池 pool.verus.io:9999（2026-12-28 实测 2/2 份额接受）；CUDA 后端实测 665353 H/s（110.7 倍） |
 
 #### yespower
 
 | 算法 | H/s | 说明 |
 | --- | ---: | --- |
-| `yespower` | 24.9 | 已确认有可用矿池 |
-| `yespower-sugar` | 26.0 | Sugarchain |
-| `yespower-tide` | 91.4 | 无可用矿池 |
-| `yespower-r16` | 24.0 | 无可用矿池 |
-| `yespower-cryply` | 19.6 | 无可用矿池 |
-| `yespower-jagar` | 11.9 | 无可用矿池 |
-| `yespower-wavi` | 10.3 | 无可用矿池 |
-| `yespower-bsty` | 75.0 | 无可用矿池 |
+| `yespower` | 39.4 | 已确认有可用矿池 |
+| `yespower-sugar` | 42.2 | Sugarchain |
+| `yespower-tide` | 158.6 | 无可用矿池 |
+| `yespower-r16` | 41.4 | 无可用矿池 |
+| `yespower-cryply` | 60.0 | 无可用矿池 |
+| `yespower-jagar` | 40.0 | 无可用矿池 |
+| `yespower-wavi` | 30.9 | 无可用矿池 |
+| `yespower-bsty` | 229.6 | 无可用矿池 |
 
 #### yescrypt
 
 | 算法 | H/s | 说明 |
 | --- | ---: | --- |
-| `yescrypt` | 65.6 | Bitcoin Stratum，难度按 65536 倍换算 |
-| `yescryptr8` | 76.3 | Bitcoin Stratum，难度按 65536 倍换算 |
-| `yescryptr16` | 17.6 | Fennec；已实测提交成功 |
-| `yescryptr32` | 9.9 | Bitcoin Stratum，难度按 65536 倍换算 |
+| `yescrypt` | 204.4 | Bitcoin Stratum，难度按 65536 倍换算 |
+| `yescryptr8` | 222.9 | Bitcoin Stratum，难度按 65536 倍换算 |
+| `yescryptr16` | 49.2 | Fennec；已实测提交成功 |
+| `yescryptr32` | 26.4 | Bitcoin Stratum，难度按 65536 倍换算 |
 
 #### KawPow
 
@@ -336,21 +338,21 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | --- | ---: | --- |
 | `kawpow/rvn` | 48.4 | Ravencoin；CPU 回退路径，属于 GPU 算法 |
 
-用 `-tags cuda` 构建时，`kawpow/rvn` 与全部 CryptoNight 变体（经典、`cn/gpu`、`cn/ccx`、`cn/upx2`、`cn/gr-*`）改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0 下 KawPow 桌面有占用时约 0.83 MH/s、空闲时约 1.24 MH/s，约为 CPU 回退路径的 25500 倍；CryptoNight 数值见 CryptoNight 各节）；要求见 Ravencoin 一节。同一构建也会在 GPU 上运行 Argon2、AstroBWT、VerusHash、GhostRider、RandomX 与全部 yespower/yescrypt 变体。2026-12-27 在 GTX 1070（NVRTC，GPU 加速约 2.0 GHz）上的全量 benchmark 中：`gr` 1042.04 H/s（CPU 36.4 H/s，28.6 倍）、`verushash` 671632.25 H/s（111.7 倍）、`argon2/*` 7.9–9.5 倍、`yespower-tide` 424.72 H/s（4.6 倍）、`yescryptr8` 351.51 H/s（4.6 倍）、`yespower-bsty` 351.41 H/s（4.7 倍）、`yescrypt` 351.53 H/s（5.4 倍）、`yespower` 103.36 H/s（4.2 倍）、`yescryptr16` 80.06 H/s（4.5 倍）、`yespower-wavi` 26.52 H/s（2.6 倍），yespower/yescrypt 整体为表中 CPU 单线程数值的 2.6–5.4 倍；`astrobwt` 24.15 H/s（0.33 倍，低于 CPU），五个 RandomX 变体 107–807 H/s（CPU 的 0.55–1.09 倍）。单哈希延迟较高，因为每个线程都在显存中访问自己的 S 盒与 V 数组（GhostRider 单哈希约 0.67 秒），GPU 路径依赖批并行。GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒。
+用 `-tags cuda` 构建时，`kawpow/rvn` 与全部 CryptoNight 变体（经典、`cn/gpu`、`cn/ccx`、`cn/upx2`、`cn/gr-*`）改为在 NVIDIA GPU 上计算（GTX 1070 在 epoch 0 下 KawPow 桌面有占用时约 0.83 MH/s、空闲时约 1.24 MH/s，约为 CPU 回退路径的 25500 倍；CryptoNight 数值见 CryptoNight 各节）；要求见 Ravencoin 一节。同一构建也会在 GPU 上运行 Argon2、AstroBWT、VerusHash、GhostRider、RandomX 与全部 yespower/yescrypt 变体。2026-12-28 在 GTX 1070（内嵌 compute_61 PTX，GPU 加速约 2.0 GHz，GPU 空闲）上的全量 benchmark 中：`verushash` 665353 H/s（110.7 倍 CPU）、`astrobwt` 250.4 H/s（3.46 倍 CPU）、`gr` 1042.04 H/s（28.6 倍）、`argon2/*` 7.9–9.5 倍、`yespower-tide` 894.4 H/s、`yescryptr8` 615.7 H/s、`yescrypt` 612.3 H/s、`yespower-bsty` 618.6 H/s、`yespower` 214.8 H/s、`yescryptr16` 175.7 H/s、`yespower-wavi` 131.5 H/s、`yespower-jagar` 118.0 H/s；12 个 yespower/yescrypt 变体相对上一版 README 的迭代 6 CPU 基线达到 8.1–13.2 倍，相对上表当前 CPU 数值为 2.7–5.6 倍（低批大小的 r=16/r=32 与 version 0.5 变体提升最大）；五个 RandomX 变体达到 170–1218 H/s（CPU 的 0.88–1.50 倍）。单哈希延迟较高，因为每个线程都在显存中访问自己的 S 盒与 V 数组（GhostRider 单哈希约 0.67 秒），GPU 路径依赖批并行。GhostRider 的 NVRTC 首次编译约 39 秒（3.5 MiB PTX），内嵌 PTX 回退加载约 1 秒。
 
-`verushash` 在把 Haraka 的 AES 轮换成 T 表之后从约 2730 H/s 提升到 6000 H/s 以上；`yescryptr16` 这一类内存困难的算法受标量吞吐限制，`pwxform` 占了七成以上时间，再往上需要 SIMD。
+`verushash` 在把 Haraka 的 AES 轮换成 T 表之后从约 2730 H/s 提升到 6000 H/s 以上，并已支持 V2_3 与 PBaaS 矿池 solution 格式。CPU 侧 yescrypt/yespower 0.5 的 `pwxform` 热点在 amd64 上用 AVX2 汇编实现（运行时检测，纯 Go 回退），yescryptr16 提升到约 49 H/s（20.3 ms/hash）；yespower 1.0 与非 amd64 构建仍走标量路径。
 
 ### CUDA GPU 全算法实测（GTX 1070）
 
-2026-12-27 用 `-tags cuda` 构建执行 `-type benchmark`（逐算法运行或 `-algo all`，NVRTC 路径，GPU 处于 P0 加速状态、约 2.0 GHz，批大小按空闲显存选择），机器与上面 CPU 表相同（i7-6700K 单线程）。CPU 列重复上面各表的单线程数值，最后一列为 GPU 吞吐除以 CPU 吞吐（小于 1x 表示 GPU 更慢）。跨次运行波动约 ±30%。
+2026-12-28 用 `-tags cuda` 构建执行 `-type benchmark`（逐算法运行，内嵌 compute_61 PTX，GPU 处于 P0 加速状态、约 2.0 GHz，GPU 空闲，批大小按空闲显存选择），机器与上面 CPU 表相同（i7-6700K 单线程）。CPU 列重复上面各表的单线程数值（yespower/yescrypt 行是在同一台空闲机器上、AVX2 pwxform 改动后重新测得的），最后一列为 GPU 吞吐除以 CPU 吞吐（小于 1x 表示 GPU 更慢）。跨次运行波动约 ±30%。
 
 | 算法 | CPU H/s | GPU H/s | GPU/CPU |
 | --- | ---: | ---: | ---: |
-| `rx/0` | 171.7 | 107.0 | 0.62x |
-| `rx/wow` | 178.2 | 194.2 | 1.09x |
-| `rx/arq` | 1131.7 | 806.6 | 0.71x |
-| `rx/sfx` | 193.9 | 107.4 | 0.55x |
-| `rx/keva` | 221.6 | 195.5 | 0.88x |
+| `rx/0` | 171.7 | 172.0 | 1.00x |
+| `rx/wow` | 178.2 | 267.1 | 1.50x |
+| `rx/arq` | 1131.7 | 1217.6 | 1.08x |
+| `rx/sfx` | 193.9 | 170.1 | 0.88x |
+| `rx/keva` | 221.6 | 262.8 | 1.19x |
 | `cn/0` | 15.8 | 576.2 | 36.5x |
 | `cn/1` | 15.9 | 576.0 | 36.2x |
 | `cn/2` | 15.0 | 304.8 | 20.3x |
@@ -381,21 +383,21 @@ go-cpuminer 整体慢于 xmrig，因为它是纯 Go 实现，而 xmrig 使用手
 | `argon2/chukwa` | 531.3 | 4605.38 | 8.7x |
 | `argon2/chukwav2` | 206.5 | 1633.27 | 7.9x |
 | `argon2/wrkz` | 731.6 | 6961.19 | 9.5x |
-| `astrobwt` | 72.3 | 24.15 | 0.33x |
+| `astrobwt` | 72.3 | 250.42 | 3.46x |
 | `gr` | 36.4 | 1042.04 | 28.6x |
-| `verushash` | 6011.4 | 671632.25 | 111.7x |
-| `yescrypt` | 65.6 | 351.53 | 5.4x |
-| `yescryptr8` | 76.3 | 351.51 | 4.6x |
-| `yescryptr16` | 17.6 | 80.06 | 4.5x |
-| `yescryptr32` | 9.9 | 26.56 | 2.7x |
-| `yespower` | 24.9 | 103.36 | 4.2x |
-| `yespower-sugar` | 26.0 | 105.01 | 4.0x |
-| `yespower-tide` | 91.4 | 424.72 | 4.6x |
-| `yespower-r16` | 24.0 | 104.98 | 4.4x |
-| `yespower-cryply` | 19.6 | 80.83 | 4.1x |
-| `yespower-jagar` | 11.9 | 34.82 | 2.9x |
-| `yespower-wavi` | 10.3 | 26.52 | 2.6x |
-| `yespower-bsty` | 75.0 | 351.41 | 4.7x |
+| `verushash` | 6011.4 | 665353.0 | 110.7x |
+| `yescrypt` | 204.4 | 612.28 | 3.0x |
+| `yescryptr8` | 222.9 | 615.65 | 2.8x |
+| `yescryptr16` | 49.2 | 175.66 | 3.6x |
+| `yescryptr32` | 26.4 | 130.91 | 5.0x |
+| `yespower` | 39.4 | 214.80 | 5.5x |
+| `yespower-sugar` | 42.2 | 215.42 | 5.1x |
+| `yespower-tide` | 158.6 | 894.43 | 5.6x |
+| `yespower-r16` | 41.4 | 215.66 | 5.2x |
+| `yespower-cryply` | 60.0 | 176.40 | 2.9x |
+| `yespower-jagar` | 40.0 | 118.02 | 3.0x |
+| `yespower-wavi` | 30.9 | 131.51 | 4.3x |
+| `yespower-bsty` | 229.6 | 618.63 | 2.7x |
 | `kawpow/rvn` | 48.4 | 1235613.67 | 25529x |
 
 ## 参考

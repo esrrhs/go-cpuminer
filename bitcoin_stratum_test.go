@@ -382,38 +382,37 @@ func TestVerusStratumNotifyAndSubmit(t *testing.T) {
 		t.Fatal("no verus job")
 	}
 
-	// 140-byte header with a 32-byte nonce, then the pool's extra data.
-	if job.id != "vjob-1" || job.size != 140+len(extra)/2 || job.nonceOffset() != 112 || job.nonce() != 0 {
+	// V2_3 PBaaS job: the hashed blob is the 140-byte header with non-canonical
+	// fields cleared, then the CompactSize-prefixed 1344-byte solution with the
+	// descriptor MMR roots cleared and the pool nonce in the reserved tail.
+	if job.id != "vjob-1" || job.size != 140+3+1344 || job.nonceOffset() != 140+3+1329+4 || job.nonce() != 0 {
 		t.Fatalf("job id=%v size=%v noncePos=%v nonce=%v", job.id, job.size, job.nonceOffset(), job.nonce())
 	}
 	if got := hex.EncodeToString(job.blob[0:4]); got != version {
 		t.Fatalf("version = %s", got)
 	}
-	if got := hex.EncodeToString(job.blob[4:36]); got != prevhash {
-		t.Fatalf("prevhash = %s", got)
-	}
-	if got := hex.EncodeToString(job.blob[36:68]); got != merkle {
-		t.Fatalf("merkle root = %s", got)
-	}
-	if got := hex.EncodeToString(job.blob[68:100]); got != sapling {
-		t.Fatalf("sapling root = %s", got)
-	}
 	if got := hex.EncodeToString(job.blob[100:104]); got != ntime {
 		t.Fatalf("ntime = %s", got)
 	}
-	if got := hex.EncodeToString(job.blob[104:108]); got != bits {
-		t.Fatalf("bits = %s", got)
-	}
-	if got := hex.EncodeToString(job.blob[108:112]); got != "0f0f0f0f" {
-		t.Fatalf("extranonce1 in nonce = %s", got)
-	}
-	for i := 112; i < 140; i++ {
+	for i := 4; i < 140; i++ {
+		if i >= 100 && i < 104 {
+			continue
+		}
 		if job.blob[i] != 0 {
-			t.Fatalf("extranonce2 not zero at %d", i)
+			t.Fatalf("non-canonical header byte %d = %02x", i, job.blob[i])
 		}
 	}
-	if got := hex.EncodeToString(job.blob[140:job.size]); got != extra {
-		t.Fatalf("extra data = %s", got)
+	if got := hex.EncodeToString(job.blob[140:143]); got != "fd4005" {
+		t.Fatalf("solution prefix = %s", got)
+	}
+	if got := hex.EncodeToString(job.blob[143 : 143+len(extra)/2]); got != extra {
+		t.Fatalf("solution prefix data = %s", got)
+	}
+	if got := hex.EncodeToString(job.blob[143+8 : 143+72]); got != strings.Repeat("00", 64) {
+		t.Fatalf("descriptor MMR roots not cleared: %s", got)
+	}
+	if got := hex.EncodeToString(job.blob[143+1329 : 143+1333]); got != "0f0f0f0f" {
+		t.Fatalf("pool nonce tail = %s", got)
 	}
 	if job.target != 0x0000004000000000 {
 		t.Fatalf("target = %x", job.target)
@@ -436,8 +435,14 @@ func TestVerusStratumNotifyAndSubmit(t *testing.T) {
 		if len(params) != 5 {
 			t.Fatalf("submit params = %v", params)
 		}
-		// [user, job_id, ntime, extranonce2, extra]
-		want := []string{"wallet", "vjob-1", ntime, "44332211" + strings.Repeat("0", 48), extra}
+		// [user, job_id, ntime, extranonce2, full solution]
+		wantSoln := make([]byte, 3+1344)
+		copy(wantSoln[:3], []byte{0xfd, 0x40, 0x05})
+		extraRaw, _ := hex.DecodeString(extra)
+		copy(wantSoln[3:], extraRaw)
+		copy(wantSoln[3+1329:3+1333], []byte{0x0f, 0x0f, 0x0f, 0x0f})
+		copy(wantSoln[3+1333:3+1337], []byte{0x44, 0x33, 0x22, 0x11})
+		want := []string{"wallet", "vjob-1", ntime, "44332211" + strings.Repeat("0", 48), hex.EncodeToString(wantSoln)}
 		for i, w := range want {
 			var got string
 			if err := json.Unmarshal(params[i], &got); err != nil || got != w {

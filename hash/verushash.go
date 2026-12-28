@@ -1,6 +1,9 @@
 package hash
 
-import "encoding/hex"
+import (
+	"encoding/binary"
+	"encoding/hex"
+)
 
 // VerusHash 2.2, the proof of work of Verus (VRSC) and its PBaaS chains.
 //
@@ -189,9 +192,11 @@ func lazyLengthHash(keyLength, length uint64) u128 {
 	return clmulEpi(v, v, 0x10)
 }
 
-// verusCLHashSV22 is verusclhash_sv2_2_port: it consumes the 64-byte buffer and
-// mutates the key copy the way the reference does, returning the 64-bit hash.
-func verusCLHashSV22(key []u128, buf *[64]byte) uint64 {
+// verusCLHash is verusclhash_sv2_2_port / sv2_3_port: it consumes the 64-byte
+// buffer and mutates the key copy the way the reference does, returning the
+// 64-bit hash. v23 adds the extra per-round accumulation from the reference's
+// verusclhash_sv2_2_loop with the v2_3 flag set.
+func verusCLHash(key []u128, buf *[64]byte, v23 bool) uint64 {
 	var b [4]u128
 	for i := 0; i < 4; i++ {
 		b[i] = u128FromBytes(buf[i*16 : i*16+16])
@@ -391,6 +396,23 @@ func verusCLHashSV22(key []u128, buf *[64]byte) uint64 {
 			acc = q.xor(acc)
 			key[prandex] = mulhrs(acc, tempa3).xor(tempa3)
 		}
+		if v23 {
+			pi := selector & 3
+			p := pbufCopy[pi]
+			q := pbufCopy[pi^1]
+			px := pbufCopy[pi^2]
+			qx := pbufCopy[pi^3]
+			rcst := u128{lo: uint64(i + 1), hi: ^uint64(0)}
+
+			addp := p.xor(qx).xor(key[prand]).xor(key[prandex])
+			clp := clmulEpi(addp, addp, 0x10)
+			p2 := p.xor(clp).xor(rcst)
+
+			addq := q.xor(px).xor(p2)
+			clq := clmulEpi(addq, addq, 0x10)
+
+			acc = acc.xor(clp.xor(clq).xor(rcst))
+		}
 	}
 	acc = acc.xor(lazyLengthHash(1024, 64))
 	return precompReduction64(acc)
@@ -445,8 +467,77 @@ func testVerusHash() bool {
 	return true
 }
 
-// verusHash sums data with VerusHash 2.2 (solution version 2.2).
+// verusSolutionVersion returns the Verus solution descriptor version when data
+// is a serialized mainnet block header followed by the CompactSize-prefixed
+// 1344-byte solution vector, or V2_2 (4) for every other input.
+func verusSolutionVersion(data []byte) uint32 {
+	const headerSize = 140
+	const solutionSize = 1344
+	if len(data) == headerSize+3+solutionSize && data[headerSize] == 0xfd &&
+		data[headerSize+1] == 0x40 && data[headerSize+2] == 0x05 {
+		return binary.LittleEndian.Uint32(data[headerSize+3:])
+	}
+	return 4
+}
+
+// verusPrepareBlob returns the bytes that are actually hashed for a serialized
+// Verus block header plus solution. For V2_3 PBaaS blocks (solution version 9+
+// with one or more PBaaS headers) the daemon and the pool hash a canonical copy
+// with the non-canonical header fields (previous block, merkle root, sapling
+// root, bits, nonce) and the descriptor MMR roots cleared, while the original
+// solution is still what gets submitted.
+func verusPrepareBlob(data []byte) ([]byte, bool) {
+	v23 := verusSolutionVersion(data) >= 9
+	if !v23 || len(data) != 140+3+1344 || data[143+5] == 0 {
+		return data, v23
+	}
+	needClear := false
+	for i := 4; i < 100; i++ {
+		if data[i] != 0 {
+			needClear = true
+			break
+		}
+	}
+	if !needClear {
+		for i := 104; i < 140; i++ {
+			if data[i] != 0 {
+				needClear = true
+				break
+			}
+		}
+	}
+	if !needClear {
+		for i := 143 + 8; i < 143+72; i++ {
+			if data[i] != 0 {
+				needClear = true
+				break
+			}
+		}
+	}
+	if !needClear {
+		return data, true
+	}
+	out := append([]byte(nil), data...)
+	for i := 4; i < 100; i++ {
+		out[i] = 0
+	}
+	for i := 104; i < 140; i++ {
+		out[i] = 0
+	}
+	for i := 143 + 8; i < 143+72; i++ {
+		out[i] = 0
+	}
+	return out, true
+}
+
+// verusHash sums data with VerusHash 2.2, or VerusHash 2.3 when data is a
+// serialized header plus solution whose descriptor version selects V2_3.
 func verusHash(data []byte) []byte {
+	prepared, v23 := verusPrepareBlob(data)
+	return verusHashWith(prepared, v23)
+}
+
+func verusHashWith(data []byte, v23 bool) []byte {
 	var buf1, buf2 [64]byte
 	cur, res := buf1[:], buf2[:]
 	pos := 0
@@ -479,7 +570,7 @@ func verusHash(data []byte) []byte {
 		p += n
 	}
 	key := verusKey(cur[0:32])
-	intermediate := verusCLHashSV22(key, (*[64]byte)(cur))
+	intermediate := verusCLHash(key, (*[64]byte)(cur), v23)
 	// FillExtra<uint64_t>: repeat the 64-bit intermediate over the lanes.
 	var ib [8]byte
 	for i := 0; i < 8; i++ {
