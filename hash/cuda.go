@@ -1762,7 +1762,7 @@ func (st *cudaState) astroHashBatch(blob []byte, count int, nonceOffset int, out
 		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
 		cOff = nonceOffset
 	}
-	if code := int(C.cuda_launch_astrobwt(st.fnAstro, C.uint(count), C.uint(32),
+	if code := int(C.cuda_launch_astrobwt(st.fnAstro, C.uint(count), C.uint(256),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
 		C.uint(count), C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
 		return cudaErr("cuLaunchKernel astrobwt_hash", code)
@@ -1979,13 +1979,19 @@ func yespowerScratchBytes(v yespowerVariant) uint64 {
 
 func yespowerBatchForMem(freeMiB uint64, v yespowerVariant) int {
 	perHash := yespowerScratchBytes(v)
-	for _, batch := range []int{1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
-		needMiB := (uint64(batch)*perHash + (1 << 20) - 1) >> 20
-		if freeMiB >= needMiB+1536 {
-			return batch
-		}
+	if perHash == 0 {
+		return 0
 	}
-	return 0
+	const marginMiB = uint64(1024)
+	if freeMiB <= marginMiB {
+		return 0
+	}
+	avail := (freeMiB - marginMiB) << 20
+	batch := avail / perHash
+	if batch > 4096 {
+		batch = 4096
+	}
+	return int(batch)
 }
 
 // gpuYespowerBatch returns the nonce count per GPU batch for a yespower or
@@ -2097,7 +2103,10 @@ func (st *cudaState) yespowerHashBatch(blob []byte, algo string, count int, nonc
 	if v.persFromInput {
 		persFromInput = 1
 	}
-	const block = 64
+	block := 32
+	if count < 480 {
+		block = 16
+	}
 	grid := (count + block - 1) / block
 	if code := int(C.cuda_launch_yespower(st.fnYespower, C.uint(grid), C.uint(block),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
