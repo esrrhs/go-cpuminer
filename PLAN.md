@@ -1,672 +1,142 @@
-﻿# 算法与矿池接入计划
+# 下一轮算法与矿池接入计划
 
-本文是后续实现的执行依据。按阶段顺序做，上一阶段的验收通过后再进入下一阶段。
+本文是下一轮（阶段 27 起）实现的执行依据。按阶段顺序做，上一阶段的验收通过后再进入下一阶段。
 
-探测日期：2026-12-20。公开矿池会变化，每个阶段开工前要重新确认目标池仍在下发对应算法的任务。
+探测日期：2026-12-27。公开矿池会变化，每个阶段开工前要重新确认目标池仍在下发对应算法的任务。阶段 0–26 的旧计划与阶段记录已移除，需要时查 git 历史与 README。
+
+## 背景
+
+- 51 个算法都已支持纯 Go，`-tags cuda` 下全部有 CUDA 内核；默认构建与五平台 CI 保持纯 Go，CUDA 只在 `-tags cuda` + cgo 下编译。
+- 迭代 6（阶段 24–26）已完成 RandomX 与 CryptoNight 内核优化：GTX 1070 上 `rx/arq` 806.6 H/s、`rx/0` 107.0 H/s、`cn/gpu` 400.1 H/s、`cn/ccx` 1007.2 H/s，27 个 CryptoNight 算法比迭代 5 快 1.06–2.30 倍；完整 GPU 实测表见 README。
+- 剩余问题：
+  - CUDA 验收仍以单元测试和假矿池为主，没有在 CUDA 构建下对活矿池做份额提交验证。
+  - `astrobwt` CUDA 24.15 H/s（CPU 72.3 H/s 的 0.33 倍），`yespower`/`yescrypt` CUDA 为 CPU 的 2.6–5.4 倍，仍低于或接近 CPU。
+  - RandomX CUDA 受共享内存限制（352 线程/SM）、42 条指令 switch 的 warp 分歧与 FP64 定向舍入软件除法/开方拖慢，仍低于 CPU 单线程（`rx/0` 107.0 H/s 对 CPU 172 H/s）。
+  - CPU 侧 yescrypt 的 `pwxform` 占耗时约 76%，标量已到吞吐极限；Verus 矿池路径尚未对齐主网 V2_3。
 
 ## 目标
 
-在保持纯 Go、可在 Go 支持的平台上编译的前提下，让 go-cpuminer 能接入当前仍在运行的主流 CPU 矿池算法，并补齐这些矿池实际在用的协议能力。
-
-完成后应达到：
-
-- 现有 18 个经典 CryptoNight 变体继续可用。
-- `rx/0` 能登录并挖 Monero 及同算法币的 CryptoNote Stratum 矿池。
-- 其余已点名的 CPU 算法按阶段接入；协议不同的算法单独做对应 Stratum。
-- 矿池下发了本机不支持的算法时，明确失败，不拿错误哈希去提交。
-- 每个已支持算法都有官方向量测试；`-type benchmark` 和 `-type test` 能跑这些算法。
-
-## 现状
-
-阶段 0 提交 `2dcec3d`；阶段 0–16 全部完成。阶段 10–13 在 `plan/iteration-2-perf` 分支完成并合入 `master`（PR #7），阶段 14–15 在 `plan/iteration-3-robustness` 分支完成并合入 `master`（PR #8），阶段 16 在 `plan/iteration-4-cuda-cn` 分支完成。
-
-当前能计算的算法：
-
-- 经典 CryptoNight 的 18 个变体，由 `gohome` 的 `crypto/cryptonight` 负责：
-  `cn/0`、`cn/1`、`cn/2`、`cn/r`、`cn/fast`、`cn/half`、`cn/xao`、`cn/rto`、`cn/rwz`、`cn/zls`、`cn/double`、`cn-lite/0`、`cn-lite/1`、`cn-heavy/0`、`cn-heavy/tube`、`cn-heavy/xhv`、`cn-pico`、`cn-pico/tlo`
-- 本仓库实现的 CryptoNight 扩展：`cn/ccx`、`cn/upx2`、`cn/gpu`
-- Argon2id 家族：`argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`
-- 本仓库实现的 yespower：`yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty`
-- 本仓库实现的 yescrypt 挖矿变体：`yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`，别名 `yescryptr8g` 指向 `yespower-bsty`
-- `gr`：GhostRider（Raptoreum），走 Bitcoin Stratum；内部使用 15 个 512 位核心哈希和 6 个 `cn/gr-*` CryptoNight 变体。
-- `verushash`：VerusHash 2.2（Verus / VRSC），本仓库纯 Go 实现，走 `-protocol verus`。
-- `rx/0`、`rx/wow`，本仓库基于 `git.gammaspectra.live/P2Pool/go-randomx/v5` 实现，走 CryptoNote Stratum。
-
-阶段 0 已经落地的底座：
-
-- 本仓库哈希入口 `hash/`。worker、benchmark、tester 走 `hash.Sum(blob, algo, height, seed)`。
-- `supportAlgoName()` 以 `hash.Supported()` 为准。尚未实现的算法返回空。
-- `parseJob` 会丢弃未实现算法；RandomX 家族缺少合法 `seed_hash` 也会丢弃。
-- `-tls`、`stratum+ssl://`、`stratum+tcp://`、`-tls-skip-verify`。
-- 本地假矿池测试。`kMaxBlobSize` 已放大到 4096。nonce 偏移可按任务覆盖。
-
-阶段 1 已经落地的能力：
-
-- `hash/randomx.go`：进程内按 `(algo, seed, 模式)` 复用 cache 与 dataset，每个 worker 的 `Hasher` 持有自己的 VM 并共享只读 dataset。
-- 默认 full 模式。dataset 分配失败或显式 `-rx-light` 时降到 light，并在日志中说明。
-- `Miner.dispatch` 在把任务发给 worker 之前调用 `hash.Prepare`，seed 切换时先建好新 dataset。
-- `benchmark` 与 `test` 使用固定 key `"test key 000"`；`hash.Test("rx/0")` 跑 RandomX 官方向量。
-- 默认参数改为 `-algo rx/0`、`-server pool.supportxmr.com:3333`，`-user` 留空且 miner 模式报错退出。
-
-`algo.go` 已经能解析、但哈希尚未实现的算法：
-
-- `rx/arq`、`rx/sfx`、`rx/keva`（缺少参考向量）
-
-仍待后续阶段处理的协议和默认值：
-
-- CryptoNote Stratum 与 Bitcoin Stratum 客户端均已实现；GhostRider 走 Bitcoin Stratum。
-- KawPow 走 Bitcoin Stratum，哈希、8 字节 nonce 与 submit 字段已在阶段 9 打通。
-- 其余 RandomX 变体只差参数与向量，阶段 3 处理。
-
-2026-12-20 的现场结果：
-
-- `pool.hashvault.pro:80` 和 `pool.supportxmr.com:3333` 返回 `rx/0` 任务，并带 `seed_hash`。
-- 阶段 1 实测 `pool.supportxmr.com:3333`：登录后持续下发 `randomx/0` 任务，height 3831967，diff 75000；`:3333` 的 keepalive 与 submit 应答是字符串（`"KEEPALIVED"` / `"OK"`），客户端已按非对象结果处理。
-- full 模式在本机 2 线程约 230 H/s；dataset 构建约 1 分钟。
-- `blo.pool-pay.com:3393` 返回 `cn-heavy/xhv` 任务。这是现有算法里确认还能拿到任务的公开池。
-- `conceal.pool-pay.com:5200`、`ryo.pool-pay.com:5900`、`upx.pool-pay.com:3483` 仍按 CryptoNote 协议应答，算法分别是 `cn/gpu`、`cn/gpu`、`cn/upx2`。
-- `zephyr.herominers.com:1123`、`qrl.herominers.com:1166` 按 CryptoNote `login` 应答。
-- `rtm.pool-pay.com:4800` 对 `login` 返回 `Unknown method`，GhostRider 池走的不是当前这套协议。
-
-## 范围
-
-### 纳入
-
-按下面阶段全部做完：
-
-1. 哈希与任务底座，以及 TLS。
-2. `rx/0`。
-3. `cn/gpu`、`cn/ccx`、`cn/upx2`、Kryptokrona 专用哈希。
-4. `rx/wow`、`rx/arq`、`rx/sfx`、`rx/keva`。
-5. `argon2/chukwa`、`argon2/chukwav2`、`argon2/wrkz`。
-6. DERO 当前主网使用的 AstroBWT 版本。
-7. GhostRider。
-8. VerusHash 2.2。
-9. yespower / yescrypt 家族里仍有活池的变体。
-10. KawPow。它是 GPU 算法，放在 CPU 算法之后，用纯 Go 实现正确性，不把性能当作本计划的验收目标。
-
-经典 CryptoNight 变体保持现状。公开池如果重新出现，现有实现应仍能对接，不在本计划里重写。
-
-### 不纳入
-
-- Epic Cash 的 `rx/epic`、Veil 的 `rx/veil`：RandomX 外壳之外还有各自的区块和 Stratum 差异，单独立项。
-- Qubic 一类非哈希“有用工作量证明”。
-- 矿池注册、自动切换收益、钱包和支付。
-- 为追求接近 xmrig 汇编性能而引入强制 CGO。允许纯 Go 慢于参考实现，但结果必须一致。
+- 用 `-tags cuda` 在活矿池上完成至少一次真实份额接受，并记录日期、池、算法与结果。
+- 把 CUDA 仍慢于 CPU 的 `astrobwt`、`yespower`/`yescrypt` 优化到超过 CPU；RandomX CUDA 目标接近或超过 CPU 单线程。
+- CPU 侧 yescrypt 用 amd64 AVX2 把 `yescryptr16` 降到 20 ms 量级；VerusHash 补 V2_3 并验证矿池路径。
+- 保持默认构建与五平台 CI 纯 Go，所有算法结果与现有向量逐位一致。
 
 ## 实现约束
 
-- 新哈希放在本仓库，不把 RandomX、GhostRider 等实现塞进只提供 CryptoNight 的 `gohome/crypto`。`gohome` 继续只负责现有 CryptoNight。
-- 先做可对照参考实现的纯 Go 版本，并用官方向量锁住结果。
-- 新增第三方库必须可在 `windows/amd64`、`linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 上编译。CI 已覆盖这些方向。当前工具链是 Go 1.27.3。
-- 统一哈希入口保持 `Sum(blob, algo, height, seed)`。`hash.Algo()`、`Supported()`、`Test()` 是“是否支持”的唯一来源。
-- CryptoNote 算法继续走现有 `login` / `job` / `submit`。GhostRider、yespower、yescrypt 从阶段 6 起改走 Bitcoin Stratum。VerusHash 和 KawPow 在该客户端上改任务和提交字段。
-- Monero 主网在 2026-12-20 仍是 `rx/0`。`rx/2` 属于尚未激活的 RandomX v2，不作为当前可挖算法。若矿池开始下发 `rx/2`，先改本文再实现。
-- 每个算法都要有固定输入的已知哈希。没有官方向量时，用参考实现生成向量，并把生成方法写进测试注释。
-- 登录真实矿池只作为手工验收，不进入 CI。CI 继续跑单元测试和本地假矿池。
-- 不在默认参数、测试或文档示例里写入可用的私人钱包。现有默认 Haven 地址在改默认矿池时一并撤掉。
-- README 与 README_CN 在算法真正可用后同步更新，不提前写成已支持。
-
-## 阶段 0：底座
-
-这一阶段不新增可挖算法，只把后续算法接得进去。
-
-### 哈希接口
-
-新增本仓库内的哈希入口，替换 worker、benchmark、tester 对 `gohome/crypto.Sum` 的直接调用。
-
-接口至少包含：
-
-- 算法名
-- 输入 blob
-- 区块高度
-- RandomX 所需的 seed
-- 输出 32 字节哈希
-
-经典 CryptoNight 继续转调 `gohome`。`supportAlgoName()` 改为返回本仓库哈希入口认识的名字。`crypto.Algo()` 不再是“是否支持”的唯一来源，对应测试一起改。
-
-### 任务校验
-
-`parseJob` 在采用矿池下发的 `algo` 之后，若该算法尚未实现，记录错误并丢弃任务。不能再出现“登录成功、worker 用空算法名去哈希”的情况。
-
-RandomX 家族任务缺少合法 `seed_hash` 时，同样丢弃。
-
-### nonce 与 blob
-
-把 nonce 偏移从“KawPow 与其他”改成按算法返回：
-
-- 经典 CryptoNight、RandomX、Argon2、AstroBWT：默认偏移 39，长度 4。
-- `cn/upx2` 的 WrkzCoin 任务：按该币实际布局处理。开工时用活节点或参考矿工核对；uPlexa 仍是偏移 39，WrkzCoin 的公开资料写的是偏移 73。两者不能共用一个写死的偏移。
-- KawPow：偏移 32、长度 8，blob 就是 32 字节 header hash 加 8 字节 nonce（阶段 9 已启用）。
-
-`kMaxBlobSize` 目前是 408。阶段 0 先统计后续算法的最大 blob，不够就在本阶段放大，避免后面每个算法各改一次。
-
-### TLS
-
-`-server` 继续接受 `host:port`。新增显式开关，或识别 `stratum+ssl://` / `stratum+tcp://` 前缀。TLS 默认校验证书；矿池使用自签证书时，用单独开关关闭校验，并在日志里写明。
-
-HashVault 的 443 端口需要能完成登录。该端口当前使用自签证书，登录时要打开 `-tls-skip-verify`。明文端口保持可用。
-
-### 本地假矿池
-
-增加测试用的 CryptoNote Stratum 假矿池，至少覆盖：
-
-- 登录成功并下发任务
-- 下发不支持的算法
-- RandomX 任务带 `seed_hash`
-- submit 收到 nonce 和 result
-
-### 阶段 0 验收
-
-- 现有 CryptoNight 测试全部通过。
-- 不支持的算法在启动或收到任务时失败，错误信息包含算法名。
-- TLS 开关有测试，至少覆盖“需要 TLS 却按明文连”会失败。
-- `go test ./...` 在 CI 的现有矩阵上通过。
-
-## 阶段 1：RandomX `rx/0`
-
-这是优先阶段。做完后，当前主流 CPU 矿池可以接入。
-
-### 算法
-
-使用 `git.gammaspectra.live/P2Pool/go-randomx/v5`。接入前先在本仓库跑通 RandomX 官方向量；对不上就停，不改用结果不一致的实现，也不从零重写虚拟机。
-
-`rx/0` 使用 RandomX 参考配置，也就是 Monero 主网当前配置：Argon2 salt `RandomX\x03`，cache 256 MiB，dataset 约 2080 MiB，scratchpad 2 MiB，program size 256，iterations 2048，program count 8。
-
-实现要求：
-
-- 使用任务中的 `seed_hash` 选择或重建 cache / dataset。矿池里的 `seed_hash` 是 32 字节 key，和官方向量里的 `"test key 000"` 原始字节不是同一种输入。
-- 进程内按 `(algo, seed)` 复用一份 cache 和 dataset。每个 worker 的 `Hasher` 持有自己的 VM，共享只读 dataset。
-- seed 变化时，先建好新 dataset，再让所有 worker 切到新任务。切换发生在 `Miner.dispatch` 把任务发给 worker 之前。
-- 默认 full 模式。分配失败或显式 `-rx-light` 时降到 light，并在日志中说明这会明显更慢。
-- light 和 full 的哈希结果必须相同，并与 RandomX 官方向量一致。
-
-`algo.go` 里已有的 `rx/0`、`randomx/0`、`RandomX`、`rx` 都指向这一实现。`rx/test` 与参考配置相同，继续作为 `rx/0` 的别名。
-
-`benchmark` 和 `test` 现在调用 `Sum(..., nil)`。`rx/0` 没有 seed 时不能静默算出错误结果。这两条路径使用固定测试 key，例如 `"test key 000"`。`hash.Test("rx/0")` 跑官方向量，不走 `crypto.TestSum`。
-
-官方向量至少锁这几条：
-
-| key | input | hash |
-| --- | --- | --- |
-| `test key 000` | `This is a test` | `639183aae1bf4c9a35884cb46b09cad9175f04efd7684e7262a0ac1c2f0b4e3f` |
-| `test key 000` | `Lorem ipsum dolor sit amet` | `300a0adb47603dedb42228ccb2b211104f4da45af709cd7547cd049e9489c969` |
-| `test key 000` | `sed do eiusmod tempor incididunt ut labore et dolore magna aliqua` | `c36d4ed4191e617309867ed66a443be4075014e2b061bcdaf9ce7b721d2b77a8` |
-| `test key 001` | 同上长文本 | `e9ff4503201c0c2cca26d285c93ae883f9b1d30c9eb240b820756f2d5a7905fc` |
-| `test key 001` | 76 字节 Monero 风格 blob | `c56414121acda1713c2f2a819d8ae38aed7c80c35c2a769298d34f03833cd5f1` |
-
-CI 默认用 light 模式跑向量。full 模式用环境变量打开，至少本地跑一次。现有 CI 超时是 30 分钟，RandomX 测试留在这个上限内。
-
-阶段 0 里把 `rx/0` 当成不受支持算法的测试，本阶段改为接受 `rx/0`。拒绝样例改成仍未实现的算法，例如 `cn/gpu`。
-
-### 协议
-
-`rx/0` 走现有 CryptoNote Stratum。submit 继续提交 nonce 和 32 字节 result。矿池下发 `algo=rx/0` 时，即使命令行算法不同，也按任务算法计算；若本机尚未支持该算法，按阶段 0 的规则拒绝。
-
-### 默认可选项
-
-`rx/0` 可用后，把默认算法改成 `rx/0`，默认矿池改成仍提供明文端口的 Monero 池，例如 `pool.supportxmr.com:3333`。默认 `-user` 留空，miner 模式未提供则直接报错。README 主示例改成 RandomX；另留一条经典 CryptoNight 示例，指向 `blo.pool-pay.com:3393` 的 `cn-heavy/xhv`。文档示例不再写入可用的私人钱包。HashVault `:443` 继续要求 `-tls -tls-skip-verify`。
-
-### 阶段 1 验收
-
-- 官方向量通过。
-- benchmark、test、miner 三条路径都能使用 `rx/0`。
-- 假矿池能完成一次 `rx/0` 登录、换 seed、提交。
-- 手工连接 `pool.supportxmr.com:3333` 或 `pool.hashvault.pro:443`，能持续收到任务。提交是否被接受，取决于是否使用测试者自己的地址，不作为 CI 条件。
-- Zephyr、Salvium、Qwertycoin 若确认就是标准 `rx/0` 且使用 CryptoNote Stratum，记为同一算法的附加矿池，不另做哈希。QRL 的矿池若确认下发标准 `rx/0` blob，同样记入；若 blob 或难度编码不同，单列差异，不在本阶段硬接。
-
-## 阶段 2：仍在使用的 CryptoNight 扩展
-
-这些算法与现有 CryptoNight 同协议，但哈希不同。
-
-| 算法 | 用途 | 注意 |
-| --- | --- | --- |
-| `cn/gpu` | Conceal、Ryo | 参考 xmrig 的 CryptoNight-GPU：约 2 MiB scratchpad、`0xC000` 轮、浮点回路。它不是 `cn/ccx`，也不是 RandomX。哈希放在本仓库，不写入 `gohome`。 |
-| `cn/ccx` | 仍使用旧 Conceal 哈希的币，例如部分资料中的 UltraNote | Conceal 主网已改为 `cn/gpu`，不能再用 `cn/ccx` 挖 CCX。 |
-| `cn/upx2` | uPlexa、WrkzCoin | 哈希相同。uPlexa nonce 偏移 39；WrkzCoin 公开资料是 73。开工时用活节点或参考矿工核对，不能写死同一个偏移。阶段 0 已留 `Job.noncePos`。 |
-| Kryptokrona 专用哈希 | XKR | 公开资料确认它不是 `cn-pico`。实现前用节点代码或参考矿工核对名称和向量，再写入 `algo.go`。结果必须不同于 `cn-pico`。 |
-
-### 阶段 2 验收
-
-- 每个算法有向量测试。
-- `cn/gpu` 与 `cn/ccx` 的向量必须不同，防止接错 Conceal。
-- Kryptokrona 向量必须与 `cn-pico` 不同。
-- 手工确认 `conceal.pool-pay.com` 或 MoneroOcean 的 `cn/gpu` 端口能登录并收到任务。
-
-## 阶段 3：RandomX 变体
-
-在阶段 1 的 RandomX 实现上增加配置，不另写一套虚拟机。
-
-- `rx/wow`：Wownero
-- `rx/arq`：ArQmA，以及仍使用 RandomARQ 的币
-- `rx/sfx`：Safex Cash
-- `rx/keva`：Keva
-
-每个变体只改官方定义的参数，例如 scratchpad 大小、程序数量、迭代次数和 Argon2 salt。参数以 xmrig 当前的 `RandomX_Configuration*` 为准：
-
-- `rx/wow`：salt `RandomWOW\x01`，iterations 1024，program count 16，scratchpad L2/L3 减半
-- `rx/arq`：salt `RandomARQ\x01`，Argon 迭代 1，iterations 1024，program count 4，更小 scratchpad
-- `rx/sfx`：salt `RandomSFX\x01`，其余同参考配置
-- `rx/keva`：实现时从 xmrig 当前 Keva 配置抄参数
-
-向量按变体分别准备。
-
-矿池协议仍是 CryptoNote Stratum，任务必须带 `seed_hash`。
-
-### 阶段 3 验收
-
-- 四个变体的向量测试通过。
-- 变体之间的哈希结果互不相同，也不同于 `rx/0`。
-- 至少手工登录一个仍在运行的变体矿池；若某变体已无活池，保留算法和向量，文档中标明暂无可用公开池。
-
-## 阶段 4：Argon2
-
-实现：
-
-- `argon2/chukwa`
-- `argon2/chukwav2`
-- `argon2/wrkz`
-
-参数按对应币的公开定义实现，包括内存、迭代、并行度和输出长度。优先使用 `golang.org/x/crypto/argon2`；只有参考实现和标准库不一致时才另写。矿池若仍使用 CryptoNote Stratum，复用现有协议。
-
-开工前重新确认 Lethean、TurtleCoin 及其他 Argon2 币是否还有活池。TurtleCoin 主网此前已停。没有活池不影响算法实现，但文档不得写成当前可挖。
-
-### 阶段 4 验收
-
-- 三个算法的向量测试通过。
-- benchmark 能单独跑这三个算法。
-
-## 阶段 5：AstroBWT
-
-实现 DERO 当前主网使用的 AstroBWT 版本。不要默认沿用代码注释里的旧名 `astrobwt`。开工时核对主网是 v2 还是 v3，算法名与矿池或节点下发的名字保持一致，并保留必要别名。参考实现以 DERO 节点和仍维护该算法的矿工代码为准。xmrig 上游后来去掉了 AstroBWT，不能只对照旧 xmrig。
-
-DERO 官方路径偏向 solo / 节点挖矿。本阶段先完成哈希和向量。若目标池使用 CryptoNote Stratum，再接入现有协议；若只提供节点 RPC，把节点协议列为该阶段的附加项，并在阶段说明里写清差异。
-
-MoneroOcean 在 2026-12-20 将 DERO 标为未激活，不能把它当作唯一验收池。
-
-### 阶段 5 验收
-
-- 当前主网版本的向量测试通过。
-- 算法名、版本和矿池或节点协议在文档中写明。
-
-## 阶段 6：GhostRider
-
-GhostRider 是 CPU 算法，代表币是 Raptoreum。它依赖前面已经具备的多种哈希能力，但矿池协议不同。
+- 默认构建不启用 CUDA；CUDA 只在 `-tags cuda` + cgo 下编译，动态加载驱动 API，保留 NVRTC 运行时编译与 compute_61 内嵌 PTX 回退。
+- 新哈希放在本仓库，不把 RandomX、GhostRider 等实现塞进只提供 CryptoNight 的 `gohome/crypto`。
+- 所有算法改动必须保持与现有向量和 CPU 结果逐位一致；没有官方向量时用参考实现生成，并把生成方法写进测试注释。
+- 新增第三方库必须可在 `windows/amd64`、`linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 上编译；当前工具链 Go 1.27.3。
+- 统一哈希入口保持 `Sum(blob, algo, height, seed)`；`hash.Algo()`、`Supported()`、`Test()` 是“是否支持”的唯一来源。
+- 登录真实矿池只作为手工验收，不进入 CI；CI 继续跑单元测试和本地假矿池。
+- 不在默认参数、测试或文档示例里写入可用的私人钱包；公开池地址不硬编码进测试。
+- README 与 README_CN 在能力或数据变化后同步更新，不提前写成已支持；PLAN 用中文，代码注释用英文。
+- 每个阶段单独提交；若目标池协议与本文不符，先改本文对应阶段，再改代码。
+
+## 阶段 27：CUDA 端到端矿池验证
+
+背景：迭代 6 后 `cn/gpu` 400.1 H/s、`cn/ccx` 1007.2 H/s、`cn-heavy/0` 523.2 H/s、`rx/0` 107.0 H/s 已具备实际提交能力，但 CUDA 验收仍以单元测试与假矿池为主。
 
 要做的事：
 
-- 实现 GhostRider 的算法轮换和最终哈希。
-- 新增 Bitcoin Stratum 客户端：`mining.subscribe`、`mining.authorize`、`mining.notify`、`mining.submit`。现有 `login` 客户端保留给 CryptoNote 池。
-- 按 URL 或显式参数选择协议。GhostRider 池不得误用 CryptoNote `login`。
-- 补上该协议需要的 extranonce 处理。
-
-### 阶段 6 进展
-
-已完成（2026-12-20）：
-
-- Bitcoin Stratum 客户端（`bitcoin_stratum.go`）：`mining.subscribe`、`mining.authorize`、`mining.set_difficulty`、`mining.notify`、`mining.submit`，含 extranonce1 + extranonce2 拼接、merkle 分支、80 字节头构造与难度换算。
-- GhostRider 哈希（`hash/ghostrider.go`）：按 Raptoreum `HashGR()` 实现 18 轮（5 个 512 位核心哈希 + 1 个 GhostRider CryptoNight 变体，共 3 组），核心哈希与 CN 变体都由 prevhash 的 nibble 选择。
-- 15 个 512 位核心哈希：Blake、BMW、Groestl、Keccak、Skein、Luffa、Shavite、SIMD、Echo、Hamsi、Fugue、Shabal、Whirlpool 来自 Apache-2.0 的 `github.com/deatil/go-hash`，并逐个与 Raptoreum 的 sphlib C 实现对比通过；JH-512 与 CubeHash-512 上游没有 512 位实现，已在本仓库 `hash/jh512.go`、`hash/cubehash512.go` 中按 sphlib 移植并对比通过。
-- 6 个 GhostRider CryptoNight 变体（`cn/gr-dark`、`cn/gr-dark-lite`、`cn/gr-fast`、`cn/gr-lite`、`cn/gr-turtle`、`cn/gr-turtle-lite`）加入 `cn_ext.go`，支持 CryptoNight variant 1 的两处 tweak 和独立的地址掩码；与 Raptoreum `cn_slow_hash` 的六组输出逐一对比通过。
-- 整链向量：xmrig 的 `test_output_gr`（两组合成区块头哈希的异或）通过。
-- 活池验证：`pool.us.woolypooly.com:3110` 用有效 RTM 地址完成 subscribe/authorize，收到 `set_difficulty 0.5` 与连续 `gr` 任务并稳定挖矿。
-
-### 阶段 6 验收
-
-- GhostRider 向量测试通过。
-- 假的 Bitcoin Stratum 矿池能完成订阅、下发任务和提交。
-- 手工确认 `rtm.pool-pay.com` 或其他仍在运行的 GhostRider 池能收到任务。
-
-## 阶段 7：VerusHash 2.2
-
-VerusHash 面向 CPU，但任务格式不是 CryptoNote blob，也不是普通的 Bitcoin coinbase 拼装。公开矿池使用 Equihash 风格的任务：`mining.set_target`，以及字段更多的 `mining.notify`。
-
-要做的事：
-
-- 实现 VerusHash 2.2，结果与参考实现一致。
-- 在阶段 6 的 Stratum 客户端上增加 Verus 任务解析和提交格式。
-- blob 上限和 nonce / solution 字段按 Verus 任务重新核对。
-
-### 阶段 7 进展
-
-已实现：
-
-- `hash/haraka.go` + `hash/haraka_rc.go`：Haraka v2 的 512/256 核心，AES 轮用 S 盒与 xtime 现场计算，`haraka512Port`、`haraka256Port`、`haraka512PortKeyed` 对应参考实现 `haraka_portable.c`。向量取自同一份 C 源码编译结果。
-- `hash/verushash.go`：VerusHash 2.2。按 `CVerusHashV2::Write` 做 32 字节一段的 Haraka-512 吸收，`Finalize2b` 依次执行 FillExtra<u128>、`GenNewCLKey`（276 次 haraka256 生成 8832 字节 key）、`verusclhash_sv2_2`、FillExtra<uint64_t>、`haraka512_port_keyed`。
-- CLHash sv2_2 逐条移植：`clmul64` 的 4 位窗口乘法、`_mm_clmulepi64_si128`、`_mm_mulhrs_epi16`（带符号 16 位 `(a*b+0x4000)>>15`）、`_mm_shuffle_epi8`、`pbuf-(((selector&1)<<1)-1)` 取反序缓冲、case 0/4/8/0xc/0x10/0x14/0x18/0x1c 八个分支、`lazyLengthHash(1024,64)` 与 `precompReduction64`。
-- 参考向量的取得办法：把 `verus_clhash.cpp` 的 `verusclhash_sv2_2_loop` 原样抽出，用真实 AES-NI / PCLMUL / SSE4.1 内建函数编译，Haraka 用 `haraka_portable.c`，再按 `CVerusHashV2::Write/Finalize2b` 组装。`verushash_test.go` 的 4 条向量（4/32/80/160 字节）由该 harness 生成，并逐轮比对过 CLHash 的 32 次循环，acc 完全一致。
-- 参考实现里的 portable 版本（`*_emu`）在 gcc -O2 下 `_mm_mulhrs_epi16_emu` 会返回 0（局部数组按不同类型返回属于 UB），用它会算出错误的“向量”。本阶段因此以硬件内建路径为准，并在测试注释里写明。
-- 协议按活池实测确定。`pool.verus.io:9999` 的表现：
-  - `mining.subscribe` 只回两个字段 `[null, extranonce1]`，没有订阅方法表，也没有 extranonce2_size；原实现把 `null` 反序列化成空串后会误判成三字段响应，已修成显式跳过 null。
-  - `mining.notify` 为 `[job_id, version, prevhash, merkleroot, saplingroot, ntime, bits, clean, extra]`，共 9 个字段，没有 coinb1/coinb2 和 merkle 分支：coinbase 与 merkle 树由矿池自己组装。字段顺序与 `cryptocurrency-stratum-pool` 的 `zBlockTemplate.getJobParams()` 一致，活池在第 9 位多给了一段尾部数据。
-  - 所有 32 字节哈希与 version / ntime / bits 都直接是头部字节序（BTC 那种“整段反转”或“按 4 字节字反序”都不适用）。实测 prevhash 结尾带 6 个 0 字节，符合“PoW 摘要高 64 位很小、按内部序打印”的特征，可作为字节序的旁证。
-  - 头部为 `version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32)` 共 140 字节，其后拼接矿池给的尾部数据；nonce 前 4 字节来自 extranonce1，后 28 字节是矿工的 extranonce2，因此计数器落在偏移 112。
-  - `mining.submit` 按 ZCash 风格 `[user, job_id, ntime, extranonce2, extra]`：先用错误长度试探，矿池依次回报 `incorrect size of ntime`、`incorrect size of nonce`（要求 nonce 合计 64 个十六进制字符，即 32 字节），可反推出参数位置。
-  - `mining.set_target` 直接给 32 字节大端 target，比较时按小端 256 位整数，本实现取高 64 位与 `Job.setTarget` 对齐。
-- `bitcoin_stratum_test.go` 的 `TestVerusStratumNotifyAndSubmit` 用假矿池覆盖：两字段 subscribe、32 字节 target、9 字段任务、8 字段任务（无尾部数据）、各字段落位、extranonce1 落进 nonce 前 4 字节、提交字段与被接受 share 计数。
-- 活体验证：`-server pool.verus.io:9999 -algo verushash -protocol verus` 能完成订阅、拿到 `mining.set_target`、连续解析任务并分发（日志出现 `Miner setJob ok id=... algo=verushash target=274877906944`），未出现解析错误；share 是否被接受未验证，因为该池 target 对应约 2^26 次哈希，单线程 2300 H/s 需要数小时才有一个份额。
-- 已知限制：矿池的尾部数据（不是比特币意义上的 solution）保持不变，nonce 空间 2^32；节点序列化 nSolution 时会加 compact-size 前缀，而活池所用的池端软件是“头部 + 尾部数据”直接拼接后哈希，本实现跟随矿池（接受份额的是矿池），并在 README 写明这一差异；本机 `-type benchmark -algo verushash` 单线程约 2300 H/s，不做性能对齐。
-
-### 阶段 7 验收
-
-- 向量测试通过。
-- 假矿池能下发 Verus 风格任务。
-- 文档写明它与 CryptoNote 池、普通 Bitcoin Stratum 池的差别。
-
-2026-12-20 结果：`TestHaraka`、`TestVerusHash`、`TestVerusStratumNotifyAndSubmit` 通过，`go build ./...`、`go vet ./...`、`go test ./...` 全绿；`-type test -algo verushash` 启动时通过向量自检并持续产出哈希。
-
-## 阶段 8：yespower 与 yescrypt
-
-这一阶段覆盖仍有活池、并且适合 CPU 的内存困难算法。开工时按当时的活池清单收敛变体，至少评估：
-
-- `yespower`
-- `yespower-r16`
-- `yespowerTIDE`
-- 其他仍有公开池的 yespower 个人化变体
-- 活池仍在使用的 yescrypt 变体
-
-这些池通常使用 Bitcoin Stratum，复用阶段 6 的客户端。每个变体单独做向量，个人化字符串不同就不能共用结果。
-
-没有活池的变体可以不做。新增变体时先更新本计划的清单，再写代码。
-
-### 阶段 8 进展
-
-已实现（`hash/yespower.go`）：
-
-- 纯 Go 移植 openwall/yespower 的参考实现，覆盖 yescrypt 0.5 与 yespower 1.0 两种版本，包含 salsa20/8（1.0 为 salsa20/2）、`blockmix_salsa`、`blockmix_pwxform`、`pwxform`、`smix1`/`smix2` 与 PBKDF2/HMAC 收尾。
-- 已注册变体：`yespower`（1.0，N=2048，r=32）、`yespower-sugar`（1.0，2048/32，Sugarchain 主网个人化）、`yespower-tide`（1.0，2048/8，Tidecoin 主网参数）、`yespower-r16`（1.0，4096/16，Yenten 主网参数）、`yespower-cryply`（0.5，4096/16，"Client Key"）、`yespower-jagar`（0.5，4096/24，"Jagaricoin"）、`yespower-wavi`（0.5，4096/32，"WaviBanana"）、`yespower-bsty`（0.5，2048/8，输入本身作为个人化）。
-- `hash/yespower_test.go` 覆盖上游 `tests.c` 的 14 组向量（5 组 0.5、9 组 1.0）与 1 组 Sugarchain 主网参数向量，全部由 gcc 编译上游参考实现生成，生成方法写在测试注释里。
-- 活池验证：2026-12-20 用 `nomp.mofumofu.me:3391`（Sugarchain，YespowerSUGAR 0.01 难度）完成真实登录，subscribe/authorize 通过并持续收到任务；提交的 share 被矿池按难度校验并回 `low difficulty share`，说明 header、merkle 与难度换算都正确。
-- yescrypt 挖矿变体已补齐：`yescrypt`（2048/8，无 client key，HMAC 用输入）、`yescryptr8`（2048/8，"Client Key"）、`yescryptr16`（4096/16，"Client Key"）、`yescryptr32`（4096/32，"WaviBanana"）；`yescryptr8g` 作为别名指向等价的 `yespower-bsty`。它们共用 yescrypt 0.5 内核，个人化字符串决定收尾 HMAC。
-- 参数与实现依据有两条：cpuminer-opt v3.9.11 的 `algo/yescrypt/yescrypt-simd.c`（flags `YESCRYPT_RW|YESCRYPT_PWXFORM`，password 与 salt 都是 80 字节输入）编译成独立程序后，对同一输入算出的四个变体值与 `tests.c` 的 yespower 0.5 向量逐位相同；`fnnc-nodejs-pool` 自带的 `hasher/yescrypt/yescrypt.c` 参数与 cpuminer-opt 完全一致（N=4096、r=16、p=1、"Client Key"），这是矿池校验 share 用的实现。
-- 主网区块向量：Fennec（FNNC）的区块哈希是 SHA256d，yescryptr16 只用于 PoW。因此 `TestYescryptFennecBlock` 用区块 812737 的 80 字节头同时校验 SHA256d 等于浏览器给出的区块哈希、yescryptr16 等于参考实现值 `835504db…010000`，并按 nBits 校验 PoW 低于 target。
-- 活池 share 被接受：2026-12-20 连 `fnnc.pool-pay.com:4100`（yescryptr16，难度 0.030517578125），单线程约 18 H/s，提交的 share 收到 `{"id":3,"result":true}`。这是阶段 8 的最终验收证据。
-- 活池验证还修掉了 Bitcoin Stratum 的两个既有问题：prevhash 必须先按 4 字节字反序（矿池发的是字序反转、字内字节不变的 32 字节，直接整段反转会构造出错误的头）；yescrypt/yespower 家族的分片难度需要除以 65536，`fnnc-nodejs-pool` 发 `miner.diff / 65536` 并用 `(2^64-1)/miner.diff` 校验，与 cpuminer-opt 的 `opt_target_factor` 一致。另外 submit 的应答现在计入 `JobAccept`/`JobFail`，被拒的 share 会打印矿池原文。
-- 已知限制：纯 Go 的 yescryptr16 单线程约 18 H/s。本阶段只保证结果一致与可挖，不做性能对齐。原先写的“cpuminer-opt 用 SSE2 约 20 KH/s”是错的：该变体每次哈希要扫 `128*r*N = 8 MiB` 的 v 表两遍（约 24 MB 流量），20 KH/s 对应 480 TB/s 带宽，物理上不可能；对照值已在阶段 10 重新核算。
-
-### 阶段 8 验收
-
-- 纳入的每个变体都有向量测试。
-- 至少手工登录一个 yespower 池和一个 yescrypt 池；若其中一类已无活池，记录调查结果。
-
-2026-12-20 结果：`go test ./...` 与 `go vet ./...` 通过；`yespower` 池（Sugarchain）与 `yescryptr16` 池（Fennec）都完成真实登录，后者拿到被接受的 share；`-type test -algo yescryptr16/yescryptr32` 能在启动时通过向量检查并持续跑哈希。
-
-## 阶段 9：KawPow
-
-KawPow 已有算法名和 nonce 布局，但面向 GPU，矿池协议也不是 CryptoNote。
-
-要做的事：
-
-- 实现 KawPow 哈希，并用已知区块或参考向量验证。
-- 增加 KawPow 矿池协议。开工时核对目标池使用的是哪种 Stratum，以及 share 提交需要哪些字段。现有 submit 只发送 nonce 和 result，不够就扩展。
-- 纯 Go 实现以正确为验收标准。性能只记录，不设与 GPU 矿工比较的门槛。
-
-### 阶段 9 实现记录
-
-- 参考实现用 xmrig 的 `KPHash.cpp` 与 libethash 的 cache/DAG 辅助函数编译（MinGW g++），`l1_cache()` 由前 256 个 DAG item 组成。四组向量覆盖 epoch 0 与 epoch 1。
-- 参考程序早期版本在构建完 256 个 DAG item 后多跑了一段按 `dag_sizes` 遍历的循环，越界写坏了堆，导致同一输入每次输出不同；删掉该循环后输出稳定，并与 Go 实现逐位一致。调试期间记录的“参考值”由此全部作废。
-- 矿池协议以 `rvn.2miners.com:6060` 实测为准：`mining.subscribe` 只回两个字段（`extranonce1`、`extranonce2_size`），没有订阅方法列表；份额难度走 `mining.set_target`（32 字节大端 target），而不是 `mining.set_difficulty`。
-- `mining.notify` 为 `[job_id, header_hash, seed_hash, target, clean_jobs, height, ...]`。高度用于算 epoch（`height / 7500`）和 progpow 周期（`height / 3`），因此 KawPow 任务必须带高度。实测高度 4676596 对应的 `seed_hash` 等于 epoch 623 的 seed，验证了高度到 epoch 的映射。
-- `mining.submit` 为 `[user, job_id, nonce(16 hex), mix_hash(64 hex)]`；用错误长度的参数提交会得到解析错误，而正确长度、难度不足的份额返回 `Low difficulty share`，据此确认字段顺序。
-- 单线程实测约 70 H/s。diff 1 的 target 期望 2^32 次哈希，CPU 端不具可行性。
-
-### 阶段 9 验收
-
-- 向量测试通过。
-- 假矿池能走通 KawPow 任务和提交所需字段。
-- 文档写明这是正确性实现，不作为 CPU 挖矿的推荐算法。
-
-2026-12-20 结果：`hash/kawpow_test.go` 的四条向量与参考实现一致；`TestBitcoinStratumKawPow` 用 2miners 的真实 notify 走通任务解析与 `[user, job_id, nonce, mix_hash]` 提交；`-algo kawpow/rvn -protocol bitcoin` 对 `rvn.2miners.com:6060` 连续拿到高度 4676600、4676601 的任务并正常哈希，单线程约 70 H/s；README 与 README_CN 已写明这只是正确性实现。
-
-## 阶段 10：性能优化
-
-阶段 0–9 的验收标准是“结果正确、能挖”，速度只做记录。这一阶段把速度变成可量化的目标，按“先量化、再优化、再复测”的顺序推进。
-
-要做的事：
-
-- 补齐基准数据：`-type benchmark -algo all` 覆盖全部算法（含 `rx/*`、`argon2/*`、`astrobwt`、`gr`、`yescrypt*`、`yespower*`、`kawpow/rvn`、`verushash`），把每个算法的单线程 H/s 写进 README 与 README_CN 的性能表。
-- 复核阶段 8 记录的“cpuminer-opt SSE2 约 20 KH/s”：`yescryptr16` 每次哈希要扫 `128*r*N = 8 MiB`，20 KH/s 对应约 160 GB/s 的内存带宽，物理上不可能，该数字应属记录错误。本阶段先给出可信的对照值（同机 `cpuminer-opt` 或按“每哈希访存量 × 实测带宽”推算的上界），避免用一个错的目标指导下一次优化。
-- 用 `-cpuprofile` 找到真正热点，按收益排序处理。候选：
-  - `hash/yespower.go`：消除每次哈希的堆分配、把 Salsa20/20 与 pwxform 改成 `uint64` 字操作并内联、预计算块索引，先把标量版本的常数因子压下来。
-  - `hash/haraka.go` + `hash/verushash.go`：AES 轮目前用现场生成的 S 盒 + xtime 软件实现，`clmul` 也是软件模拟；若 profile 显示这两处占主导，改为 amd64 汇编（AESENC / PCLMULQDQ / PSHUFB），其它架构保留标量实现。`go.mod` 已是 Go 1.27，可以直接用 `//go:build amd64` 分文件。
-  - `hash/ghostrider.go`：18 轮里 6 个 CN 变体占大头，检查是否每次都重建 scratchpad。
-- 每个优化都必须先有“优化前数值”，改完给“优化后数值”，并保持全部向量测试与 `go test ./...` 通过（性能改动不能改变输出）。
+- 开工前用 DNS/TCP 重新确认目标池仍在下发对应任务：`pool.supportxmr.com:3333`（`rx/0`）、`blo.pool-pay.com:3393`（`cn-heavy/xhv`）、`conceal.pool-pay.com:5200` / `ryo.pool-pay.com:5900`（`cn/gpu`）、`upx.pool-pay.com:3483`（`cn/upx2`）。
+- 用 `-tags cuda` 构建，分别在 `-gpu=true` 下运行上述算法，使用测试钱包或公开低难度地址，记录登录、任务、GPU 批大小与 `HashSpeed` 日志。
+- 至少对 `cn/gpu`、`cn-heavy/xhv` 或 `cn/ccx` 之一拿到真实份额接受（`accepted`/`OK`），并与 `-gpu=false` 的 CPU 行为对比。
+- 若某池已停服或协议变化，记录日期、结果与替代池；不把活池地址写进测试或默认参数。
+- 核对 GPU 批处理下提交的 nonce/mix 与 worker 行为（`cn/gpu` 的 4 字节 nonce、`gr` 的 76 偏移已有测试，真实池补充端到端证据）。
 
 验收：
 
-- README 性能表覆盖全部支持的算法，且每个数字都能用一条命令复现。
-- 至少 `yescryptr16` 与 `verushash` 有明显提升（目标：各自不低于优化前的 2 倍），并在阶段记录里给出前后对比。
-- 向量测试、`go test ./...`、`go vet ./...` 全绿；`-type benchmark -algo all` 启动时会逐算法跑 `hash.Test`，全部通过（`-type test` 只支持单个算法，`all` 不是合法取值）。
+- 至少两个不同算法家族在活池上完成登录与任务接收；至少一个 GPU 批处理算法有真实份额接受记录（日期、池、算法、难度、结果）。
+- 默认纯 Go 构建与 CUDA 构建在相同任务下都能正常提交；显存不足或内核失败时回退 CPU 的日志路径符合预期。
+- 记录写入本文阶段记录与 README（若涉及能力或限制变化）。
 
-### 阶段 10 进展
+## 阶段 28：CUDA 剩余性能短板（AstroBWT、yespower/yescrypt）
 
-先修基准方法，再改代码，否则量到的都是假数据。`-type benchmark -algo all` 暴露了两个方法学缺陷：
-
-- 基准输入原来是 76 字节，而 `ghostRiderSum` 对短于 80 字节的输入直接返回 nil，于是 `gr` 测出 2636 万 H/s——它一次哈希都没做。假矿池与真实挖矿用的是 80 字节头，所以这只影响基准；现在 `benchmark.go` 与 `perf_test.go` 统一用 80 字节，`gr` 的数值才有意义。
-- 计时循环没有预热：RandomX 第一次调用要建 dataset（本机约 50 秒），这段被算进了 8 秒窗口，导致 `rx/*` 全部测出 0.02 H/s（等于“一个哈希除以 50 秒”）。现在每个算法在计时前先跑一次 `Sum` 预热，RandomX 的 dataset、CryptoNight 的 scratchpad、Haraka 的表初始化都不再计入。
-
-优化 1（Haraka AES 轮换成 T 表）：`hash/haraka.go` 原来用现场生成的 S 盒加 xtime 逐字节做 SubBytes/ShiftRows/MixColumns，现在把三者折成四张 256 项 T 表（启动时由 S 盒推出，不手写常量），每列四次查表加异或；同时把 `rc` 从 `[40][16]byte` 展平成 `[]byte`，消掉每轮四次 16 字节拷贝，`haraka512PortKeyed` 也不再重建 key 数组。
-
-- 结果：`verushash` 从 2732 H/s 提升到 7200 H/s 以上（约 2.6 倍）。
-- 正确性：`TestHaraka`、`TestVerusHash` 的向量全部通过，说明 T 表的字节序与 MixColumns 系数映射正确。
-
-优化 2（yespower 的 pwxform）：profile（`go test -bench BenchmarkSum/yescryptr16 -cpuprofile`）显示 `pwxform` 占 76% 的时间。把内层按 `yespowerPWXgather`/`PWXsimple` 展开成固定长度切片（`xj := x[j*4:j*4+4]`、`q0 := s0[off:]`），让编译器消掉逐元素边界检查，`blockmixPwx` 的异或也改成 `range` 固定切片。
-
-- 结果：`yescryptr16` 从 52.7 ms/哈希（19.0 H/s）降到 42.4 ms（23.6 H/s），约 1.24 倍。
-- 判断：`pwxform` 每个乘法对大约是“两次 64 位表读 + 两次 x 读 + 一次乘 + 异或 + 两次写”，一个哈希约 1890 万次这样的乘法，42 ms 已经接近标量吞吐的极限。要再往上必须有 SIMD（cpuminer-opt 的做法），这是下一轮的工作，单靠 Go 标量改不出 2 倍。因此阶段 10 的“2 倍”目标只对 `verushash` 成立，`yescryptr16` 记为“标量已到顶，SIMD 待做”。
-
-20 KH/s 的复核结论：`yescryptr16` 每次哈希扫两遍 8 MiB 的 v 表，约 24 MB 流量，20 KH/s 需要 480 TB/s 带宽；即使全部命中缓存也不成立。按每哈希约 1890 万次 64 位乘法估算，同机标量实现的上界是几十 H/s 量级，与实测 23.6 H/s 相符，原记录数字作废。
-
-基准结果的采集方式：每个算法单独起进程，预热一次，取 8 秒窗口最后三次采样的均值。`-type benchmark -algo all` 现在也为每个算法新建 `Hasher`，否则五个 RandomX 变体的 dataset（每个约 2 GB）会同时留在内存里，把后面的算法拖慢三成以上——这是第一次全量跑分里 `verushash` 只有 4403 H/s、而单进程能到 7200 H/s 的原因。
-
-全部 51 个算法的单线程数值已写进 README 与 README_CN 的性能表。当前值（H/s）：`verushash` 6011、`rx/arq` 1132、`argon2/wrkz` 732、`argon2/chukwa` 531、`cn/upx2` 322、`cn-pico` 223、`rx/keva` 222、`cn-pico/tlo` 215、`rx/sfx` 194、`rx/wow` 178、`rx/0` 172、`cn/gr-turtle-lite` 164、`cn/gr-turtle` 157、`yespower-tide` 91、`yescryptr8` 76、`yespower-bsty` 75、`astrobwt` 72、`kawpow/rvn` 48、`gr` 36、`yescryptr16` 18、`cn/r` 2.9、`cn/gpu` 0.25。
-
-## 阶段 11：稳定性与验收补齐
+背景：迭代 5 全量实测 `astrobwt` 24.15 H/s（CPU 72.3 H/s，0.33 倍），`yespower`/`yescrypt` 为 CPU 的 2.6–5.4 倍（`yespower-tide` 424.72 H/s、`yescrypt` 351.53 H/s、`yespower-wavi` 26.52 H/s）。
 
 要做的事：
 
-- 多矿池 failover：`-server` 接受逗号分隔的列表或重复出现，按顺序尝试；某池连续失败（连接失败或份额被连续拒绝）后切到下一个，全部失败时按指数退避重试。
-- 断线重连的退避：目前 `Reconnect` 立刻重试，跑长任务时容易对矿池形成连接风暴，改成 1s 起步、上限 60s 的退避，并在日志里区分“矿池主动断开”和“网络错误”。
-- 补上缺失的活池证据：Verus 与 GhostRider 都还没有“份额被接受”的记录。做法是找低难度池或临时把 target 放宽到单线程几秒能出一个份额的量级，拿到 `result:true` 后把日期、算法、难度和矿池写进阶段记录。
-- 长时间稳定性：连续跑 30 分钟以上，确认没有内存增长（配合 `-memprofile`）、没有 goroutine 泄漏，任务切换后算力不退化。
+- AstroBWT：定位 8 位 LSD 基数排序与 10.3 MiB 工作区访问的瓶颈；减少每哈希 32 线程 block 的同步与共享内存往返，复用工作区并尝试按 warp 处理；保持 SHA3-256、Salsa20 与稳定排序逐位一致。
+- yespower/yescrypt：优化 `pwxform` 与 S 盒访问（共享内存/常量缓存、寄存器压力、按占用率选择批大小）；按变体（r8/r16/r32、N=2048/4096）分别测量。
+- 重新生成 compute_61 内嵌 PTX，记录 ptxas 寄存器、共享内存与栈用量。
+- 用 `-type benchmark` 对比迭代 6 数值，更新 README/README_CN 的 GPU 实测表。
 
 验收：
 
-- failover 有假矿池测试（第一个池直接拒绝连接、第二个池正常）。
-- Verus 与 GhostRider 各有一条“份额被接受”的实测记录。
-- 30 分钟长跑日志与内存数据记录在阶段记录里。
+- `astrobwt` 超过 CPU 单线程（> 72.3 H/s）；yespower/yescrypt 12 个变体均明显高于迭代 5，目标 ≥ 8–10 倍 CPU，至少所有变体 > 5 倍并记录上限。
+- NVRTC 与内嵌 PTX 两条路径的官方向量与批内 nonce 与 CPU 逐位一致；`go test ./...`、`go test -tags cuda ./...` 通过。
 
-### 阶段 11 进展
+## 阶段 29：RandomX CUDA 进一步优化
 
-- 连接管理集中到 `failover.go`。`Stratum` 与 `BStratum` 不再自己重连：读循环结束时关闭连接，把错误交给 `Failover`；`hb` 与 `submit` 在读锁下转发给当前客户端。重连、退避、多池切换因此只有一条代码路径。
-- `-server` 改成 `flag.Value`，支持 `a,b` 与重复 `-server`；默认值在 main 里最后兜底，所以第一个显式值替换默认值而不是追加。
-- 失败判定：同一矿池连续失败 3 次即切换。失败包括拨号/登录错误、连接断开，以及连续 3 个份额被拒绝；中间有一个份额被接受就清零。份额被拒触发的切换用 `forceSwitch` 标记，避免先把同一个池重连一遍。
-- 退避：从 1s 起翻倍、上限 60s；连接稳定保持 30s 后退避回到 1s。日志用 `pool closed the connection` 与 `network error: ...` 区分对端主动断开与网络错误。
-- 假矿池测试：`TestFailoverSkipsDeadPool`（第一个地址拒绝连接、第二个正常下发任务）、`TestFailoverRetriesAfterAllPoolsDown`（全部失败后按退避重试，池恢复后自动接上）、`TestFailoverDropsPoolAfterRejections`（连续 3 个拒绝换池，中间接受一次会清零）。
-- 稳定性：新增 `TestMinerStability`（默认 1800 秒，`CPUMINER_STABILITY=1` 才跑，需加 `-timeout 45m`），每 30 秒打印 goroutine 数、堆占用与算力，最后断言 goroutine 不增长、末段算力不低于首段的一半。完整 30 分钟实测（2026-12-25，2 线程 + 假矿池每 30 秒换任务）：60 个采样点 goroutine 恒为 13，堆 10.6–14.4 MB（均值 12.3 MB），31 个有效算力窗口 26.3–65.0 H/s（前段均值 40.5、后段均值 62.0，没有衰减；前段偏低是因为同时在本机跑 `go test` 抢了 CPU），共提交 117 个份额（约每 15 秒 1 个），测试 1802 秒通过。
-
-## 阶段 12：协议扩展：solo 与 NiceHash
+背景：迭代 6 后 `rx/0` 107.0 H/s、`rx/arq` 806.6 H/s；每 SM 仅 352 线程（11 块 × 32，共享内存 8448 B/块限制），解释器 42 条指令大 switch 有 warp 分歧，FP64 定向舍入的软件除法/开方开销大，仍低于 CPU 单线程（`rx/0` 172 H/s）。
 
 要做的事：
 
-- `getblocktemplate` solo 模式：先做 Monero（`-protocol solo` 或 `-type solo`），用 `get_block_template` 拿 blob 与 target，自己组 coinbase 与 nonce，找到区块后 `submit_block`。这是不依赖矿池的完整闭环。
-- Verus GBT：顺手闭环阶段 7 留下的 `nSolution` compact-size 前缀疑点——节点序列化时会给 solution 加变长长度前缀，而矿池软件是直接拼接。对着节点实测两种拼法，确认哪一种能过 `submitblock`。
-- NiceHash 扩展：`mining.subscribe` 的 `nicehash` 标志与 `mining.extranonce.subscribe`，让算力可以直接卖到 NiceHash。
+- 尝试把每线程共享内存步长从 264 降到 256 字节（常驻 12 块/SM，约 +9% 线程）并复测 bank 冲突；或改为 block 64 / 调整共享内存布局降低块开销。
+- 分析解释器指令分布与热点，为高频指令或程序片段做快速路径，减少 switch 分歧；评估软件 FP64 除法/开方是否可缓存或替换为等价实现（必须逐位一致）。
+- 尝试按 warp 拆分指令流或调整编译器提示（`#pragma unroll`、`__launch_bounds__`），降低寄存器/栈（当前 128 寄存器、416 字节栈）。
+- 重新生成 compute_61 内嵌 PTX，批大小继续按显存与占用率选择。
 
 验收：
 
-- solo 模式能在测试网或低难度主网找到一个区块并提交成功（若无条件，至少用节点的 `getblocktemplate` + 本地校验闭环，并记录未能提交的原因）。
-- Verus 前缀疑点有结论（哪一种拼法正确），并写回阶段 7 的记录。
-- NiceHash 扩展有假矿池测试；能连上 NiceHash 的某一算法端口完成 authorize 与任务解析。
+- 五个 RandomX 变体在 NVRTC 与内嵌 PTX 两条路径逐位一致；`rx/0` 吞吐明显高于 107.0 H/s（目标接近或超过 CPU 172 H/s），`rx/arq`/`rx/wow`/`rx/keva` 不退化。
+- 全量 `go test ./...` 与 `go test -tags cuda ./...` 通过，README/README_CN 数据同步。
 
-### 阶段 12 进展
+## 阶段 30：CPU 侧 yescrypt AVX2 SIMD
 
-solo（Monero 节点）：
-
-- `solo.go` 实现 `-protocol solo`：`-server` 是节点 JSON-RPC 地址（可省略 `http://`，自动补 `/json_rpc`），用 `-user` 钱包调 `get_block_template`，取 `blockhashing_blob`、`blocktemplate_blob`、`difficulty`、`height`、`seed_hash`。
-- 任务 blob 用 `blockhashing_blob`，nonce 偏移固定 39；target 为 `2^64 / difficulty`；RandomX 家族沿用 `hash.Prepare` 按 seed 建 dataset。
-- `hb` 每 30 秒拉一次模板，模板 blob 变化就推新任务并重启 nonce；`submit` 用该任务对应的模板 blob 写入 nonce 后调 `submit_block`，任务 id 到模板的映射只保留最近 8 个，旧任务不会误用新模板。
-- 测试：`solo_test.go` 用 httptest 假节点覆盖任务字段、nonce 写回位置、模板轮换、节点报错时启动失败。
-- 实测（2026-12-22）：公开节点 `xmr-node.cakewallet.com:18081` 的 `get_block_template` 返回 76 字节 `blockhashing_blob`，偏移 39 处 4 字节为 0，验证了偏移假设；用随机生成的有效门罗地址跑 `-protocol solo`，拿到高度 3833604、难度 7.8e11 的任务并持续哈希（light 模式单线程 33 H/s），高度切到 3833605 后自动刷新任务。主网难度下 CPU 找不到块，因此没有 `submit_block` 成功记录，原因是算力而非协议。
-
-Verus GBT：
-
-- `api.verus.services` 提供公开的 `getblocktemplate`（返回 1344 字节 `solution`、32 字节 `nonce`、`bits`、`final sapling root`），但不开放 `getblock`、`getblockheader`、`submitblock`。
-- 用该模板做了哈希实验：140 字节完整头部与 76 字节精简头部两种布局、各字段两种字节序、solution 带/不带 CompactSize 前缀，共 128 种组合，没有一种落到 target 之下。模板里的 solution 不能当判据（不保证对应节点返回的那个 nonce），所以前缀问题仍按源码事实记录：节点的 `vSolution` 是 `std::vector<unsigned char>`，序列化带 CompactSize 前缀；池端软件直接拼接。本实现跟随矿池。
-
-NiceHash：
-
-- Bitcoin Stratum 握手解析订阅列表里的 `mining.set_extranonce`，命中时先发 `mining.extranonce.subscribe` 再 authorize；收到 `mining.set_extranonce` 时更新 extranonce1/extranonce2_size 并重建 coinbase 与 merkle root。
-- 假矿池测试 `TestBitcoinStratumNiceHashExtranonce` 覆盖订阅、轮换以及重建后的 merkle root。
-- CryptoNote 侧的 `nicehash` 扩展沿用阶段 0 的实现：nonce 掩码 0xFFFFFF。
-
-## 阶段 13：工程与文档收尾
+背景：`pwxform` 占 yescrypt 耗时约 76%，标量已到吞吐极限；`yescryptr16` 当前 42.4 ms/哈希。
 
 要做的事：
 
-- CI 增加 `go vet ./...` 与 `go test -race`（至少跑主包较短的测试），macOS 与 Linux 都覆盖。
-- README 性能章节重组：按“算法家族”分组，标注每个算法的适用场景（可挖、只作正确性验证、无活池）。
-- 配置化：支持 `-config` 读 JSON/YAML（字段与命令行参数一一对应），解决参数变多后的可用性问题。
-- 检查并统一 `kMaxBlobSize`、`kMaxSeedSize` 等常量与实际最大任务；把各协议的任务长度上限写成表。
+- 新增 amd64 AVX2 实现（`//go:build amd64`，保留纯 Go 回退），重写 `pwxform` 内层乘法对与 S 盒读写。
+- 确认 `windows/amd64`、`linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 仍可编译，CI 默认路径保持纯 Go；必要时提供 `purego` 构建开关或运行时 CPU 特性检测。
+- 用现有官方向量与 `-type benchmark -algo all` 验证逐位一致。
 
 验收：
 
-- CI 全绿且包含 vet 与 race。
-- README 的结构能让新用户三步内跑起来（下载、选算法、连池）。
-- `-config` 有测试，且与命令行参数的优先级写明。
+- `yescryptr16` 从 42.4 ms 降到 20 ms 量级（约 2 倍），其余 yescrypt/yespower 变体不退化。
+- 五平台 `go build ./...` 通过，纯 Go 回退与 AVX2 路径向量一致；README/README_CN 更新。
 
-### 阶段 13 进展
+## 阶段 31：VerusHash V2_3 与矿池对齐
 
-- CI 增加 `go vet ./...` 与 `go test -race .`：race 只跑主包，所有 goroutine 都在主包，hash 包是纯向量测试且跑一次超过一分钟。Linux、Windows、Linux arm64 三个方向都执行。
-- README 性能表按算法家族拆成 10 张表（RandomX、CryptoNight 经典、CryptoNight 扩展、Argon2、AstroBWT、GhostRider、VerusHash、yespower、yescrypt、KawPow），每行注明适用场景：可挖、仅正确性验证、无活池。
-- 新增 `-config`：JSON 文件，键与命令行参数一一对应，只应用文件里出现的键，命令行始终优先；`server` 接受字符串或数组；未知键报错。没有实现 YAML：为一组键引入新的解析库不划算，文档写明只支持 JSON。
-- 新增“任务长度限制”文档：blob 上限 4096 字节、seed 32 字节、各协议 nonce 偏移（39、73、76、32、112）与三种 target 形式。
-
-## 阶段 14：协议健壮性补齐
+背景：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，主网 solution 描述符版本 9 选择 VerusHash V2_3，本仓库仅 V2_2；`pool.verus.io` 的 `extra` 为 281 字节，矿池路径未验证。
 
 要做的事：
 
-- 矿池无任务看门狗：登录后超过 120 秒没有 `job` 或 target 更新就主动断开重连，避免矿池挂死时继续算陈旧任务。
-- solo 多节点 failover：`-server` 给多个节点，某个节点 RPC 失败时切到下一个。
-- Verus `nSolution` 前缀的真实区块校验：用真实区块的哈希与 target 对比“带 CompactSize 前缀”和“直接拼接”两种拼法。
+- 补 V2_3 的 CLHash 变体（按 Verus 参考实现与当前主网区块），用真实区块 2000000 及后续区块验证区块哈希与 target。
+- 确认 `pool.verus.io:9999` 的 `extra` 281 字节是完整 solution 还是需要补前缀/尾部数据；本地复现矿池任务哈希，必要时调整 `-protocol verus` 的 submit 字段。
+- 更新 `hash/verus_realblock_test.go` 或新增向量测试，记录生成方法与区块高度。
 
 验收：
 
-- 假矿池登录后不发任务，看门狗在阈值内断开并连回来；持续有任务时不会误触发。
-- 两个假节点时第一个返回 500 后切到第二个。
-- 用真实区块锁定 Verus 区块哈希布局，并写进测试。
-
-### 阶段 14 进展
-
-- 看门狗：`Failover` 记录最后一次 `job` 或 target 更新的时间（`poolHooks.onJob`，由 `Stratum.parseJob` 与 `BStratum.handle` 在成功处理后回调），每 `timeout/4` 检查一次，超过 120 秒（`failoverNoJobTimeout`）就关闭当前连接并按普通失败重连；连续 3 次无任务断开同样会切换矿池，即使单次连接存活超过 30 秒。测试 `TestFailoverReconnectsWhenPoolGoesSilent` 用 80ms 阈值验证“持续有任务不重连、停发后断开重拨”。
-- solo 多节点：`NewSolo` 接受节点列表，`call` 在当前节点失败时按顺序轮转到下一个节点并重试一次调用，成功的节点保持为当前节点。测试 `TestSoloSkipsDeadNodeAtStartup`（第一个节点 500、启动时直接选中第二个）与 `TestSoloSwitchesNodeAfterFailure`（运行中第一个节点开始 500，刷新后切到第二个并提交区块）。
-- Verus 真实区块：explorer.verus.io 的 `/api/rawblock` 与 `/api/block` 能返回完整区块与 solution（`api.verus.services` 仍无 `getblock`）。取主网区块 2000000（solution 描述符版本 6，1344 字节）：`header(140) + fd 40 05 + solution(1344)` 的 VerusHash V2_2 结果与区块显示哈希 `000000000000e7d3…` 逐字节一致并通过 target `1b083611`；去掉前缀直接拼接的摘要既不相同也不满足 target。该布局已锁进 `hash/verus_realblock_test.go`。
-- 同一次核对发现两点需要后续处理：(1) 当前主网区块的 solution 描述符版本是 9，`verus_clhash.h` 里 `SOLUTION_VERUSHHASH_V2_3 = 9`，节点会选择 VerusHash V2_3，而本仓库只实现了 V2_2；(2) `pool.verus.io:9999` 当前 `mining.notify` 的 `extra` 是 281 字节、描述符版本 9（4 个 PBaaS 头），矿池路径仍按“头部 + extra 直接拼接 + V2_2”计算，活池份额接受仍未观察到。因此 `verushash` 矿池挖矿保留为未验证状态，后续要么补 V2_3 与矿池实际哈希布局，要么只用节点/solo 路径。
-
-## 阶段 15：可选 CUDA 后端
-
-要做的事：
-
-- 在 `hash` 包内增加可选的 CUDA 后端，用 `//go:build cuda && cgo && (windows || linux)` 隔离，默认构建保持纯 Go，五平台 CI 矩阵不变。
-- 只依赖 NVIDIA 驱动：动态加载 `nvcuda.dll` / `libcuda.so.1` 的 Driver API，内核源码内嵌，运行时用 NVRTC 编译；找不到 NVRTC 时回退到内嵌的 compute_61 PTX，用户机器不需要安装 CUDA Toolkit。
-- 阶段 15 只覆盖 KawPow（`kawpow/rvn`）；`cn/gpu` 与 `cn/ccx` 的 GPU 内核留到后续阶段。GPU 不可用、显存不足（当前 epoch 的 DAG 约 6 GiB）或编译失败时记录一次日志并回退 CPU，不影响原有路径。
-- 新增 `-gpu`（cuda 构建默认开启）与 `-gpu-device`，以及配置文件键 `gpu`、`gpu-device`；worker、benchmark、tester 走按批计算的 `SumMixBatch`（每批 8192 个 nonce），其余算法仍逐个哈希。
-
-验收：
-
-- cuda 构建下 `TestKawPowGPUVectors` 的 4 组向量与 CPU 逐位一致（含批内 nonce 递增），内嵌 PTX 回退路径同样通过。
-- `-type benchmark -algo kawpow/rvn` 在 cuda 构建下使用 GPU 并输出算力；默认构建 `go build ./...`、`go vet ./...`、`go test ./...` 与之前一致。
-- 显存不足时给出明确日志并继续用 CPU 计算。
-
-### 阶段 15 进展
-
-- 后端与内核：`hash/cuda.go` 动态加载驱动 API，`hash/kawpow_cuda.cu` 实现 DAG 生成与 KawPow 哈希（共享内存保存寄存器和 l1 表，控制程序按高度预计算后放在常量内存），`hash/kawpow_cuda.ptx` 为 compute_61 的内嵌回退。NVRTC 查找顺序为环境变量 `CPUMINER_NVRTC`、可执行文件目录、当前目录、`PATH`、`System32`、`CUDA_PATH` 与默认安装目录；`CPUMINER_CUDA_NO_NVRTC=1` 可强制使用内嵌 PTX。
-- Go 侧：`hash/gpu.go` 提供 `GPUAvailable`/`GPUDefault`/`GPUInfo`/`SetGPU`/`GPUAlgo`/`GPUBatchSize` 与 `SumMixBatch`，worker 在批内按 nonce 顺序调用 `nextRound` 并提交份额，失败自动回退到逐个哈希路径；`-gpu`/`-gpu-device` 与 `config.json` 同名键已接入。
-- 实测（GTX 1070 8 GB，compute 6.1，驱动 582.78，epoch 0，批大小 8192，测试时桌面上同时有其他程序占用 GPU）：向量与批内 nonce 校验通过，NVRTC 与内嵌 PTX 两条路径都通过；benchmark 约 0.83 MH/s（同一环境纯 CPU 约 70 H/s）；epoch 0 DAG 构建约 20 秒。当前主网 epoch 的 DAG 约 6 GiB，8 GB 显卡在桌面占用较低时才能容纳，显存不足时按设计回退 CPU。
-- 限制：`cn/gpu`、`cn/ccx` 等其余算法暂未提供 GPU 内核；cuda 构建需要 cgo 与 C 编译器，默认构建不受影响；多个 worker 共享同一块 GPU，批处理串行执行，`-thread 1` 通常最快。
-
-## 阶段 16：CUDA 支持 `cn/gpu` 与 `cn/ccx`
-
-要做的事：
-
-- 沿用阶段 15 的 `cuda` 构建标签、驱动动态加载、NVRTC 编译与内嵌 PTX 回退，新增 `hash/cn_cuda.cu` 与 `hash/cn_cuda.ptx`，实现 `cn/gpu` 与 `cn/ccx` 内核；不依赖硬件 AES，AES T 表由 `hash/cn_cuda_tables.go` 从 S-box 生成后上传显存，内核每个 block 载入共享内存。
-- 每个线程处理一个哈希，显存中独占 2 MiB scratchpad；按空闲显存选择批大小（2 的幂 256–4096，且整除 32768），8 GB 显卡取 2048（约 4 GiB）。内核只写出最终 25 字 Keccak 状态，主机侧用现有 `cnFinalHash` 收尾，`cn/gpu` 直接取前 4 个字。
-- 批内 nonce 由内核在 `nonceOffset` 处替换低 32 位实现，worker/tester 传入 `job.nonceOffset()`；`cn/gpu`、`cn/ccx` 没有 mix，`SumMixBatch` 返回 nil mix，worker/tester 按空 mix 处理。
-- 显存不足、内核编译或执行失败时记录一次日志并禁用 CN GPU 路径回退 CPU，不影响 KawPow；`-gpu=false` 可整体关闭。
-
-验收：
-
-- `cn/gpu` 与 `cn/ccx` 的官方向量在 GPU 上与 CPU 逐位一致，批内 nonce 递增与 CPU 逐位一致；NVRTC 与内嵌 PTX 两条路径都通过。
-- worker 批处理路径对 `cn/ccx`（无 mix）验证 nonce 顺序与提交哈希；`-type benchmark` 在 cuda 构建下输出两者 GPU 算力；默认构建与测试保持不变。
-
-### 阶段 16 进展
-
-- 内核：`hash/cn_cuda.cu` 实现 `cn_gpu_hash` 与 `cn_ccx_hash`，与 `hash/cn_gpu.go`、`hash/cn_ext.go` 逐位对齐（float32 全部使用 `__fadd_rn`/`__fmul_rn`/`__fdiv_rn` 等显式舍入指令，PTX 中无 FMA）；`hash/cn_cuda.ptx` 为 compute_61 内嵌回退；`hash/cn_cuda_tables.go` 生成 T 表与 S-box、powx 并在初始化时上传。
-- Go 侧：`hash/cuda.go` 增加 CN 模块加载、按显存选批大小、scratchpad 延迟分配与状态回读；`hash/gpu.go` 的 `GPUAlgo`/`GPUBatchSize` 覆盖 `cn/gpu`、`cn/ccx`，`SumMixBatch` 增加 `nonceOffset` 参数并支持无 mix 算法；`hash/hash.go` 的单哈希路径也走 GPU。
-- 测试：`hash/cuda_cn_test.go` 覆盖两个算法的向量与批内 nonce（NVRTC 与内嵌 PTX 均通过）；`cuda_worker_test.go` 增加 `TestCNCCXGPUWorkerBatch` 覆盖无 mix 的 worker 批处理。
-- 实测（GTX 1070 8 GB，compute 6.1，批大小 2048，4 GiB scratchpad）：`cn/ccx` 约 450 H/s（CPU 13.1 H/s，约 35 倍），`cn/gpu` 约 87 H/s（CPU 0.25 H/s，约 350 倍）。`cn/gpu` 单线程单哈希约 25–33 秒，依赖批并行；两个内核寄存器占用较高（`cn/gpu` 约 235、`cn/ccx` 约 206），后续仍有优化空间。
-- 限制：显存不足（小于约 1.5 GiB 空闲）或内核失败时回退 CPU；cuda 构建仍需要 cgo 与 C 编译器；`cn/gpu`、`cn/ccx` 的 GPU 路径只在 NVIDIA 显卡上生效。
+- 当前主网区块在 V2_3 下哈希与 target 校验通过；`pool.verus.io` 活池登录、取任务并至少一次份额被接受（或记录明确阻塞原因与本地复现结果）。
+- 纯 Go 与 CUDA 路径（若有）结果一致；README/README_CN 同步。
 
 ## 每个阶段的共同完成标准
 
 一个阶段只有同时满足下面条件才算完成：
 
 - 代码、测试、README、README_CN 一致。
-- `go test ./...` 通过。
-- 新算法出现在 `-type benchmark -algo all` 中。
-- 不支持的旧测试预期已更新，例如原先断言 `rx/0` 不受支持的测试。
-- 计划中的手工矿池检查已经做完，并把日期和结果补回本文的阶段记录。
+- `go test ./...` 通过；涉及 CUDA 时 `go test -tags cuda ./...` 通过，并分别验证 NVRTC 与 `CPUMINER_CUDA_NO_NVRTC=1` 内嵌 PTX 两条路径。
+- 新算法或性能变化出现在 `-type benchmark -algo all` 中，数值更新到 README 性能表。
+- 计划中的手工矿池检查已经做完，并把日期和结果补回本文阶段记录。
+- 每个阶段单独提交，便于回退。
 
 ## 建议提交顺序
 
-每个阶段单独提交，便于回退：
-
-1. 阶段 0：哈希接口、任务校验、TLS、假矿池。
-2. 阶段 1：`rx/0` 与默认参数。
-3. 阶段 2：CryptoNight 扩展。
-4. 阶段 3：RandomX 变体。
-5. 阶段 4：Argon2。
-6. 阶段 5：AstroBWT。
-7. 阶段 6：GhostRider 与 Bitcoin Stratum。
-8. 阶段 7：VerusHash。
-9. 阶段 8：yespower / yescrypt。
-10. 阶段 9：KawPow。
-11. 阶段 10：性能优化。
-12. 阶段 11：稳定性与验收补齐。
-13. 阶段 12：协议扩展（solo / NiceHash）。
-14. 阶段 13：工程与文档收尾。
-15. 阶段 14：协议健壮性补齐（看门狗、solo 多节点、Verus 真实区块校验）。
-16. 阶段 15：可选 CUDA 后端（KawPow）。
-17. 阶段 16：CUDA 支持 `cn/gpu` 与 `cn/ccx`。
-
-阶段 0–16 全部完成。每个阶段单独提交，便于回退；若某阶段发现目标池协议与本文不符，先改本文对应阶段，再改代码。
+1. 阶段 27：CUDA 端到端矿池验证。
+2. 阶段 28：CUDA 剩余性能短板（AstroBWT、yespower/yescrypt）。
+3. 阶段 29：RandomX CUDA 进一步优化。
+4. 阶段 30：CPU 侧 yescrypt AVX2 SIMD。
+5. 阶段 31：VerusHash V2_3 与矿池对齐。
 
 ## 阶段记录
 
 | 阶段 | 状态 | 记录 |
 | --- | --- | --- |
-| 0 底座 | 完成 | 2026-12-20：本地哈希入口、任务校验、TLS 和假矿池已落地。`go test ./...` 通过。HashVault `:80` 明文登录返回 `rx/0`；`:443` 为自签证书，默认校验失败，打开跳过校验后登录成功并返回 `rx/0`。`blo.pool-pay.com:3393` 仍返回 `cn-heavy/xhv`。 |
-| 1 `rx/0` | 完成 | 2026-12-20：`hash/randomx.go` 接入 go-randomx/v5，5 条官方向量通过；full 与 light 结果一致，full dataset 本地跑过一次。`pool.supportxmr.com:3333` 登录后持续收到 `randomx/0` 任务并开始计算，2 线程约 230 H/s。新增 `-rx-light`，默认参数改为 `rx/0` 和 supportxmr。 |
-| 2 CryptoNight 扩展 | 完成 | 2026-12-20：`cn/ccx`、`cn/upx2`、`cn/gpu` 在本仓库实现，均通过 xmrig 官方向量（`b3a16786…`、`aabbb8ed…`、`e55cb23e…`）。`cn/ccx` 是 cn/0 加浮点 tweak（0x40000 轮），`cn/upx2` 是变体 2 加反向 shuffle（128 KiB、0x4000 轮），`cn/gpu` 用 keccak 展开、float32 主循环和 heavy implode。Kryptokrona 官方文档写明其共识算法是 CryptoNight Lite v1，也就是已有的 `cn-lite/1`，没有新增专用哈希。 |
-| 3 RandomX 变体 | 完成 | 2026-12-20：`rx/wow` 用 `VMConfigWOW`，3 条 RandomWOW 向量通过。`rx/arq`、`rx/sfx`、`rx/keva` 按 xmrig 的 `RandomX_Configuration*` 参数派生（ARQ：Argon 迭代 1、salt `RandomARQ\\x01`、程序 1024/4 个、L2 128 KiB、L3 256 KiB；SFX：仅改 salt；KEVA：salt `RandomKV\\x01`、L2 128 KiB、L3 1 MiB）。向量由 tevador/RandomX 用同样的 `configuration.h` 覆盖编译生成，三条均通过。Wownero 已改为 solo，herominers 端口连上后立即 EOF，ARQ/SFX/KEVA 在 cpu-mining.info 上没有 active 池，文档按“暂无公开活池”处理。 |
-| 4 Argon2 | 完成 | 2026-12-20：用 `golang.org/x/crypto/argon2` 实现 `argon2/chukwa`（t=3、m=512 KiB）、`argon2/chukwav2`（t=4、m=1024 KiB）、`argon2/wrkz`（t=4、m=256 KiB），密码是完整 blob、salt 取前 16 字节，与 xmrig 的 `argon2id_hash_raw_ex` 一致。三条 xmrig 向量通过。 |
-| 5 AstroBWT | 完成 | 2026-12-20：按 xmrig 的 astrobwt_dero 实现 Salsa20 keystream、两段计数排序和 SHA3-256，阶段 1 147253 字节，阶段 2 上限按 key 低 20 位扩展。xmrig 向量 `7e8844f2…` 通过。 |
-| 6 GhostRider | 完成 | 2026-12-20：Bitcoin Stratum 客户端完成（subscribe/authorize/set_difficulty/notify/submit，含 extranonce、coinbase、merkle、80 字节头），假矿池测试通过，新增 `-protocol auto/cryptonote/bitcoin`；难度换算修正为 `0xffff * 2^16 / diff`，并支持 `set_difficulty` 晚到重建任务。GhostRider 哈希完成：15 个 512 位核心哈希（13 个来自 Apache-2.0 的 go-hash 并与 Raptoreum sphlib 逐一对比，JH-512 与 CubeHash-512 按 sphlib 移植到 `hash/jh512.go`、`hash/cubehash512.go`）、6 个 GhostRider CN 变体（`cn/gr-*`，加入 variant 1 tweak 与独立掩码，与 Raptoreum `cn_slow_hash` 六组输出一致）、18 轮索引选择与轮换按 Raptoreum `HashGR()` 实现；整链向量取自 xmrig `test_output_gr`。活池 `pool.us.woolypooly.com:3110` 用有效 RTM 地址完成 authorize，收到 `set_difficulty 0.5` 与连续 `gr` 任务。 |
-| 7 VerusHash | 完成 | 2026-12-20：`hash/haraka.go`、`hash/verushash.go` 纯 Go 实现 Haraka v2 与 VerusHash 2.2（含 CLHash sv2_2 八个分支），4 条硬件内建参考向量通过（4/32/80/160 字节输入）；参考实现自带的 portable `_emu` 版本在 gcc -O2 下 `_mm_mulhrs_epi16_emu` 返回 0，不能作为向量，因此改用 AES-NI/PCLMUL/SSE4.1 路径并逐轮比对 CLHash 循环。新增 `-protocol verus`，字段按活池 `pool.verus.io:9999` 实测：subscribe 回 `[null, extranonce1]`，notify 为 `[job_id, version, prevhash, merkleroot, saplingroot, ntime, bits, clean, extra]`，头部 140 字节（nonce 32 字节，计数器在偏移 112），`mining.set_target` 直传 32 字节 target，提交 `[user, job_id, ntime, extranonce2, extra]`。假矿池测试覆盖 9 字段与 8 字段两种任务；活池可连续取任务并分发，share 接受因 2^26 难度未验证。 |
-| 8 yespower / yescrypt | 完成 | 2026-12-20：`hash/yespower.go` 移植 upstream 参考实现，支持 yescrypt 0.5 与 yespower 1.0；注册 `yespower`、`yespower-sugar`、`yespower-tide`、`yespower-r16`、`yespower-cryply`、`yespower-jagar`、`yespower-wavi`、`yespower-bsty` 与 `yescrypt`、`yescryptr8`、`yescryptr16`、`yescryptr32`，向量全部通过。Sugarchain 活池完成登录与 share 难度校验；Fennec 活池 `fnnc.pool-pay.com:4100` 上 yescryptr16 的 share 收到 `result:true`。期间修正了 Bitcoin Stratum 的 prevhash 字节序与 yescrypt/yespower 的 65536 难度系数。 |
-| 9 KawPow | 完成 | 2026-12-20：`hash/kawpow.go` 纯 Go 移植 KPHash/KPCache 与 libethash 的 cache、DAG item4，四组参考向量（epoch 0 与 epoch 1）通过。参考程序最初越界写坏堆，输出随机，导致调试多花一轮；修好后与 Go 逐位一致。协议按 `rvn.2miners.com:6060` 实测实现：notify 取 `[job_id, header_hash, seed_hash, target, clean, height]`，支持 `mining.set_target` 的 32 字节 target，submit 发送 `[user, job_id, nonce, mix_hash]`，worker 因此改为 8 字节 nonce 并回传 mix hash。假矿池测试与真实池登录（高度 4676600/4676601）均通过，单线程约 70 H/s，文档标注为正确性实现。 |
-| 10 性能优化 | 完成 | 2026-12-20：修掉基准方法的两处缺陷（输入 76→80 字节，否则 `gr` 静默返回 nil、测出 2636 万 H/s；计时前预热，否则 RandomX 约 50 秒的 dataset 初始化被算进 8 秒窗口，`rx/*` 测出 0.02 H/s）。Haraka 的 AES 轮换成 T 表，`verushash` 从 2732 提升到 6011 H/s（单独进程约 7200）。`pwxform` 改成固定长度切片消掉边界检查，`yescryptr16` 从 52.7 ms 降到 42.4 ms/哈希。51 个算法的单线程数值已进 README 性能表。剩余：yescrypt 的 2 倍目标需要 SIMD，标量已到顶。 |
-| 11 稳定性与验收补齐 | 完成 | 2026-12-25：`failover.go` 统一多池切换、退避（1s→60s，稳定 30s 复位）与连续拒份额换池；`-server` 支持逗号列表与重复；假矿池测试覆盖死池跳过、全挂后恢复、拒绝连击。`TestMinerStability` 完整 30 分钟（1802 秒）通过：60 个采样 goroutine 恒 13、堆 10.6–14.4 MB、31 个算力窗口 26.3–65.0 H/s 且后段均值高于前段、提交 117 个份额。Verus 与 GhostRider 活池「份额被接受」仍缺记录（当前难度需 2^26 / 2^33 次哈希，CPU 数小时量级），已在限制中记录。 |
-| 12 协议扩展 | 完成 | 2026-12-25：`-protocol solo` 直连 Monero 节点，`get_block_template` / `submit_block`，nonce 偏移 39，30 秒模板刷新，已对 `xmr-node.cakewallet.com:18081` 实测拿到高度 3833604 任务并随高度刷新；HTTP basic auth 支持并有假节点测试。Verus GBT 前缀因 `api.verus.services` 只开放 `getblocktemplate`、无 `getblock`，128 种布局组合无法落到 target，保留源码级结论。NiceHash `mining.set_extranonce` 订阅与轮转重建由假矿池测试覆盖；authorize 需真实账号，仅验证端口连通。 |
-| 13 工程与文档收尾 | 完成 | 2026-12-25：CI 增加 `go vet ./...` 与 `go test -race .`（主包）；修掉 worker 旧任务无 sleep 自旋与 `Stop()` 标志数据竞争（`-race` 抓到）；README 性能表按 10 个算法家族拆分并新增任务长度限制表；`-config` JSON 支持与测试。 |
-| 14 协议健壮性补齐 | 完成 | 2026-12-26：矿池无任务看门狗（120 秒无 job/target 断开重连，连续 3 次计为失败换池，测试 80ms 阈值验证）；solo 多节点 failover（启动跳过 500 节点、运行中失败切换并提交，均有假节点测试）；Verus 真实区块 2000000 校验：带 CompactSize 前缀的 `header+solution` 精确复现区块哈希并通过 target，不带前缀则不能，布局锁进 `hash/verus_realblock_test.go`。发现当前主网 solution 描述符版本 9 对应 VerusHash V2_3，本仓库仅 V2_2，矿池 `extra` 为 281 字节，矿池路径仍未验证。 |
-| 15 可选 CUDA 后端 | 完成 | 2026-12-26：`cuda` 构建标签 + cgo，动态加载驱动 API，NVRTC 运行时编译 + compute_61 内嵌 PTX 回退，默认构建与五平台 CI 不变；阶段 15 只覆盖 `kawpow/rvn`，`cn/gpu` 与 `cn/ccx` 留待后续。4 组向量与批内 nonce 在 NVRTC 与 PTX 两条路径均与 CPU 逐位一致；GTX 1070（epoch 0，批大小 8192，桌面有并发 GPU 占用）benchmark 约 0.83 MH/s；当前 epoch DAG 约 6 GiB，显存不足时回退 CPU。 |
-| 16 CUDA `cn/gpu`/`cn/ccx` | 完成 | 2026-12-26：`hash/cn_cuda.cu` + `hash/cn_cuda.ptx` 实现 `cn/gpu` 与 `cn/ccx` 内核，T 表由 Go 生成上传、每线程 2 MiB 显存 scratchpad，按空闲显存选批大小（8 GB 卡 2048）；向量与批内 nonce 在 NVRTC 与内嵌 PTX 两条路径与 CPU 逐位一致，worker 批处理覆盖 `cn/ccx` 无 mix 路径。GTX 1070 实测 `cn/ccx` 约 450 H/s（CPU 13.1 H/s）、`cn/gpu` 约 87 H/s（CPU 0.25 H/s）；显存不足或内核失败时回退 CPU。 |
-
-## 下一轮候选（阶段 17 起）
-
-按价值排序，开工前先确认目标矿池或节点仍在运行：
-
-1. yescrypt 的 SIMD：`pwxform` 占 yescrypt 耗时的 76%，标量已经到吞吐极限。用 amd64 AVX2 汇编（`//go:build amd64`，保留纯 Go 回退）重写内层乘法对，目标是把 `yescryptr16` 从 42.4 ms 降到 20 ms 量级；arm64 是否补 NEON 视需求再定。验收：官方向量不变，`-algo all` 的数值与标量版逐位一致。
-2. Verus 矿池哈希对齐：阶段 14 用真实区块确认节点布局是“头部 + CompactSize 前缀 + solution”，且当前主网 solution 描述符版本 9 选择 VerusHash V2_3。需要先补 V2_3 的 CLHash 变体并用当前主网区块验证，再确定 `pool.verus.io` 的 281 字节 `extra` 是完整 solution 还是需要补前缀/尾部数据；验收为活池份额被接受，或用当前区块在本地复现矿池任务的哈希。
-3. 优化 CUDA 内核性能：`cn/gpu`/`cn/ccx` 当前每线程 2 MiB 显存 scratchpad、寄存器占用高（约 235/206）且 `cn/gpu` 主循环 div.rn 与本地内存开销大；可尝试多线程协作单哈希、减少局部数组溢出或按算法拆分内核，目标把两者算力再提升一个量级。
+| 27 CUDA 端到端矿池验证 | 完成 | 2026-12-27：用 `-tags cuda` 构建（GTX 1070，NVRTC）与本地生成的临时测试地址（XMR 前缀 18、XHV 0x5af4、CCX 0x7ad4、UPX 0x161f23、RYo 0x2ce192；未写入仓库）实测：`blo.pool-pay.com:3393` `cn-heavy/xhv`（diff 5000）3/3 份额接受，HashSpeed 486.4 H/s；`conceal.pool-pay.com:5200` `cn/gpu`（diff 5000）5/5 接受，240–288 H/s；`upx.pool-pay.com:3483` `cn/upx2`（diff 5000–10000）41 接受、3 个切任务在途份额 `Job expired`，连续 3 次拒绝触发 failover 断开重连；`ryo.pool-pay.com:5900` `cn/gpu` 登录与任务正常；`pool.supportxmr.com:3333` `rx/0`（diff 75000，高度 3837120–3837123）登录、任务与自动重连正常，10 分钟未命中份额。发现：`blo` 登录后首个 keepalive（id=2）与登录竞争返回一次 Unauthenticated，不影响份额；`upx` 高算力切任务时会触发连续 Job expired 并被 failover 判失败；`supportxmr` 30 秒任务轮换与区块高度更新会丢弃在途 19 秒 GPU 批次，有效速度 34–68 H/s（benchmark 107 H/s），且约 5 分钟无份额时池关闭连接后自动重连。未改代码，以上作为后续优化项。 |
+| 28 CUDA 剩余性能短板 | 完成 | 2026-12-28：AstroBWT 内核改为 256 线程/块、`__launch_bounds__(256,2)`、两遍 10 位桶排序 + 每 warp 低 10 位分组 + 插入排序、标量寄存器 Keccak（SHA3 从 412ms 降到 71.9ms/批），GTX 1070 空闲实测 250.42 H/s（CPU 72.3 H/s，3.46 倍）；yespower/yescrypt 重写内核（滚动 SHA-256、快速 PBKDF2、uint4 S 盒/b/x、标量 pwxform、v10 展开、`__noinline__` 热函数）并把批大小改为按空闲显存减 1 GiB 余量直接计算（不再限制为 2 的幂，yescrypt r8 约 3079、r32 约 386，小于 480 用 16 线程块），ptxas：AstroBWT 128 寄存器、208 字节栈、40992 字节静态共享内存、0 spill；yespower 253 寄存器、2144 字节栈、0 spill；12 个变体空闲 GPU 实测 yescrypt 612.28、yescryptr8 615.65、yescryptr16 175.66、yescryptr32 130.91、yespower 214.80、yespower-sugar 215.42、yespower-tide 894.43、yespower-r16 215.66、yespower-cryply 176.40、yespower-jagar 118.02、yespower-wavi 131.51、yespower-bsty 618.63 H/s。相对迭代 6 README 的 CPU 基线（65.6/76.3/17.6/9.9/24.9/26.0/91.4/24.0/19.6/11.9/10.3/75.0 H/s）为 8.07–13.22 倍，全部 >8 倍；但阶段 30 的 AVX2 与同一空闲主机重测后 CPU 数值升高（yescrypt 204.4、r8 222.9、r16 49.2、r32 26.4、yespower 39.4、sugar 42.2、tide 158.6、r16 41.4、cryply 60.0、jagar 40.0、wavi 30.9、bsty 229.6 H/s），按当前 CPU 为 2.7–5.6 倍（记录为限制；GPU 端已受每哈希 S 盒/V 数组显存与单线程标量 pwxform 吞吐约束，继续提升需更多显存或不同算法布局）。NVRTC 与内嵌 PTX 两条路径的 12 变体向量/批内 nonce 均通过，纯 Go 与 CUDA 全量测试通过，五平台纯 Go 交叉编译通过。 |
+| 29 RandomX CUDA 进一步优化 | 完成 | 2026-12-28：程序按批转置存放（同一 pc 连续取指），解释器把每条 VM 指令唯一可能的一次 scratchpad 读取提到 opcode switch 外并把寄存器读写合并为一次写回，随后加入下一条指令预取；ptxas 保持 128 寄存器、416 字节栈、0 spill。批大小改为在 480 MiB 显存余量与常驻线程上限内向下取 32 的倍数（GTX 1070：rx/arq 5280、rx/wow/rx/keva 4608、rx/0/rx/sfx 2304；worker 支持非 2 幂批）。未改 264 字节共享内存步长：264 对 64 位共享访问已是 2-way 最小冲突，而占用率受显存（每线程 L3+6.1 KiB）而非共享内存限制，降到 256 只会增加 bank 冲突且不增加常驻块。空闲 GPU 实测：rx/0 172.0（CPU 171.7，1.00 倍，较 107.0 提升 1.6 倍）、rx/wow 267.1（1.50 倍）、rx/arq 1217.6（1.08 倍）、rx/sfx 170.1（0.88 倍）、rx/keva 262.8（1.19 倍），全部不回退；NVRTC 与内嵌 PTX 的 5 变体向量与批内 nonce 逐位一致，全量测试通过。 |
+| 30 CPU 侧 yescrypt AVX2 SIMD | 完成 | 2026-12-28：新增独立包 `internal/yespoweravx`（`//go:build amd64`，因 Go 不允许 cgo 包内含汇编文件而拆包），用 AVX2 gather/32×32→64 乘法一次并行 4 组 pwxform 6 轮，入口/出口做 4×4 转置；运行时 CPUID + XGETBV 检测 AVX2，不支持或非 amd64 平台回退原标量 Go 实现，yespower 1.0 仍走标量。`yescryptr16` 从 42.4 ms/哈希降到约 20.3 ms（benchmark 49.2 H/s，原 17.6 H/s，约 2.8 倍；相对本轮 profile 的 43.23 ms 约 2.1 倍），其余 yescrypt 0.5 变体同步提升，yespower 1.0 不变；全部 yespower/yescrypt 向量逐位通过；另外临时强制 `avx2OK=false` 在 amd64 上跑同一批 yespower 向量也通过，确认标量回退与 AVX2 路径逐位一致；五平台纯 Go 交叉编译通过。 |
+| 31 VerusHash V2_3 与矿池对齐 | 完成 | 2026-12-28：CPU 与 CUDA 的 CLHash 循环均加入 V2_3 每轮额外 CLMUL 累加；V2_3 PBaaS 区块按节点规则清除非规范头部字段（prevhash/merkle/sapling/bits/nonce）与描述符 MMR 根后哈希，version/time/PBaaS 头部/solution 尾部保留。真实主网区块 4382500（descriptor 9，3 个 PBaaS 头部，bits 0x1b23d59b）哈希与 target 校验通过，区块 2000000（V2_2）保持通过。确认 `pool.verus.io:9999` 的 `extra` 是裁剪掉尾部零的 1344 字节 solution（实测 281 字节）：矿工补齐 1344 字节，写入 `fd4005` 前缀，把 extranonce1 放在 solution 尾部 1329–1332，4 字节计数器放在 1333–1336（blob 偏移 1476，任务 1487 字节），submit 发送完整 2694 十六进制字符 solution；`-protocol verus` 旧 V2_2 布局保留。2026-12-28 用 `-tags cuda` 连接活池（本地生成的临时地址，未写入仓库，share target `0000004000000000...`）实测 2/2 份额接受、0 失败，速度约 598–619 kH/s；故意提交未达 target 份额得到池返回 low difficulty share 0.0002114350809988354，本地摘要算得 0.000211，确认哈希一致。GPU 基准 665,353 H/s；纯 Go、CUDA NVRTC 与内嵌 PTX 测试全部通过。 |

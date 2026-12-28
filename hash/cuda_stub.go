@@ -32,10 +32,82 @@ func gpuCNReady() bool {
 	return false
 }
 
-func gpuCNBatch() int {
+func gpuCNBatchFor(algo string) int {
 	return 0
 }
 
-func gpuCNBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+func gpuCNBatchHash(blob []byte, algo string, height uint64, count int, nonceOffset int, out []byte) bool {
+	return false
+}
+
+func gpuArgon2Ready() bool {
+	return false
+}
+
+func gpuArgon2Batch(algo string) int {
+	return 0
+}
+
+func gpuArgon2BatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	return false
+}
+
+func gpuAstroBWTReady() bool {
+	return false
+}
+
+func gpuAstroBWTBatch() int {
+	return 0
+}
+
+func gpuAstroBWTBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	return false
+}
+
+func gpuVerusReady() bool {
+	return false
+}
+
+func gpuVerusBatch() int {
+	return 0
+}
+
+func gpuVerusBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	return false
+}
+
+func gpuYespowerReady() bool {
+	return false
+}
+
+func gpuYespowerBatch(algo string) int {
+	return 0
+}
+
+func gpuYespowerBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	return false
+}
+
+func gpuGhostRiderReady() bool {
+	return false
+}
+
+func gpuGhostRiderBatch() int {
+	return 0
+}
+
+func gpuGhostRiderBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	return false
+}
+
+func gpuRandomXReady() bool {
+	return false
+}
+
+func gpuRandomXBatch(algo string) int {
+	return 0
+}
+
+func gpuRandomXBatchHash(blob []byte, algo string, seed []byte, count int, nonceOffset int, out []byte) bool {
 	return false
 }

@@ -57,7 +57,7 @@ __device__ __forceinline__ u64 rol64(u64 x, int s) {
     return (x << s) | (x >> (64 - s));
 }
 
-__device__ void cn_keccakf(u64 st[25]) {
+__device__ __forceinline__ void cn_keccakf(u64 st[25]) {
     for (int round = 0; round < 24; round++) {
         u64 bc[5];
         for (int i = 0; i < 5; i++) {
@@ -295,80 +295,6 @@ __device__ __forceinline__ void gpu_round_compute(f4 n0, f4 n1, f4 n2, f4 n3, f4
     r = f4_add(r, f4_div(n, d));
 }
 
-__device__ __forceinline__ u4 gpu_single_compute(bool add, f4 n0, f4 n1, f4 n2, f4 n3,
-                                                 float cnt, f4 rndC, f4 &sum) {
-    f4 c = f4_splat(cnt);
-    f4 r = f4_zero();
-    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
-    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
-    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
-    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
-
-    r = f4_fmask(r, 0x807FFFFFu, 0x40000000u);
-    if (add) {
-        sum = f4_add(sum, r);
-    } else {
-        sum = r;
-    }
-    r = f4_mul(r, f4_splat(536870880.0f));
-
-    u4 out;
-    out.x = (u32)__float2int_rz(r.x);
-    out.y = (u32)__float2int_rz(r.y);
-    out.z = (u32)__float2int_rz(r.z);
-    out.w = (u32)__float2int_rz(r.w);
-    return out;
-}
-
-__device__ __forceinline__ u4 gpu_shift_left_bytes(u4 a, int k) {
-    u64 lo = (u64)a.x | ((u64)a.y << 32);
-    u64 hi = (u64)a.z | ((u64)a.w << 32);
-    u64 nlo, nhi;
-    if (k < 8) {
-        int s = k * 8;
-        nlo = lo << s;
-        nhi = (hi << s) | (lo >> (64 - s));
-    } else if (k == 8) {
-        nlo = 0;
-        nhi = lo;
-    } else {
-        int s = (k - 8) * 8;
-        nlo = 0;
-        nhi = lo << s;
-    }
-    u4 r = {(u32)nlo, (u32)(nlo >> 32), (u32)nhi, (u32)(nhi >> 32)};
-    return r;
-}
-
-__device__ __forceinline__ u4 gpu_shift_right_bytes(u4 a, int k) {
-    u64 lo = (u64)a.x | ((u64)a.y << 32);
-    u64 hi = (u64)a.z | ((u64)a.w << 32);
-    u64 nlo, nhi;
-    if (k < 8) {
-        int s = k * 8;
-        nlo = (lo >> s) | (hi << (64 - s));
-        nhi = hi >> s;
-    } else if (k == 8) {
-        nlo = hi;
-        nhi = 0;
-    } else {
-        int s = (k - 8) * 8;
-        nlo = hi >> s;
-        nhi = 0;
-    }
-    u4 r = {(u32)nlo, (u32)(nlo >> 32), (u32)nhi, (u32)(nhi >> 32)};
-    return r;
-}
-
-__device__ __forceinline__ void gpu_single_wrap(int rot, f4 n0, f4 n1, f4 n2, f4 n3,
-                                                float cnt, f4 rndC, f4 &sum, u4 &out) {
-    u4 r = gpu_single_compute((rot & 1) != 0, n0, n1, n2, n3, cnt, rndC, sum);
-    if (rot != 0) {
-        r = u4_xor(gpu_shift_left_bytes(r, 16 - rot), gpu_shift_right_bytes(r, rot));
-    }
-    out = u4_xor(out, r);
-}
-
 __device__ __forceinline__ u4 gpu_load(const u64 *sp, u32 idx, int lane) {
     u32 base = (idx & 0x1FFFC0u) >> 3;
     int i = (int)base + lane * 2;
@@ -384,6 +310,86 @@ __device__ __forceinline__ void gpu_store(u64 *sp, u32 idx, int lane, u4 v) {
     sp[i + 1] = (u64)v.z | ((u64)v.w << 32);
 }
 
+// Looped form of the CryptoNight-GPU main loop: the 16 single_wrap calls
+// differ only in their four f4 inputs, rotation and count constant, so they
+// run from a small loop whose body fits the instruction cache instead of
+// 45k unrolled SASS instructions.
+__device__ __constant__ float CN_GPU_CNT[16] = {
+    1.34375f, 1.28125f, 1.359375f, 1.3671875f,
+    1.4296875f, 1.3984375f, 1.3828125f, 1.3046875f,
+    1.4140625f, 1.2734375f, 1.2578125f, 1.2890625f,
+    1.3203125f, 1.3515625f, 1.3359375f, 1.4609375f
+};
+
+__device__ __constant__ u8 CN_GPU_PERM[16][4] = {
+    {0, 1, 2, 3}, {0, 2, 3, 1}, {0, 3, 1, 2}, {0, 3, 2, 1},
+    {1, 0, 2, 3}, {1, 2, 3, 0}, {1, 3, 0, 2}, {1, 3, 2, 0},
+    {2, 1, 0, 3}, {2, 0, 3, 1}, {2, 3, 1, 0}, {2, 3, 0, 1},
+    {3, 1, 2, 0}, {3, 2, 0, 1}, {3, 0, 1, 2}, {3, 0, 2, 1}
+};
+
+__device__ __forceinline__ f4 gpu_f4_sel(bool c, f4 a, f4 b) {
+    f4 r;
+    r.x = c ? a.x : b.x;
+    r.y = c ? a.y : b.y;
+    r.z = c ? a.z : b.z;
+    r.w = c ? a.w : b.w;
+    return r;
+}
+
+__device__ __forceinline__ f4 gpu_pick4(f4 b0, f4 b1, f4 b2, f4 b3, int p) {
+    f4 lo = gpu_f4_sel((p & 1) != 0, b1, b0);
+    f4 hi = gpu_f4_sel((p & 1) != 0, b3, b2);
+    return gpu_f4_sel((p & 2) != 0, hi, lo);
+}
+
+__device__ __forceinline__ u4 gpu_u4_sel(bool c, u4 a, u4 b) {
+    u4 r;
+    r.x = c ? a.x : b.x;
+    r.y = c ? a.y : b.y;
+    r.z = c ? a.z : b.z;
+    r.w = c ? a.w : b.w;
+    return r;
+}
+
+__device__ __forceinline__ u4 gpu_pick_u4(u4 b0, u4 b1, u4 b2, u4 b3, int p) {
+    u4 lo = gpu_u4_sel((p & 1) != 0, b1, b0);
+    u4 hi = gpu_u4_sel((p & 1) != 0, b3, b2);
+    return gpu_u4_sel((p & 2) != 0, hi, lo);
+}
+
+__device__ __forceinline__ u4 gpu_rot_bytes(u4 a, int rot) {
+    u64 lo = (u64)a.x | ((u64)a.y << 32);
+    u64 hi = (u64)a.z | ((u64)a.w << 32);
+    int sr = rot * 8;
+    u64 rlo = (lo >> sr) | (hi << (64 - sr));
+    u64 rhi = hi >> sr;
+    u64 lhi = lo << ((8 - rot) * 8);
+    u4 r;
+    r.x = (u32)rlo;
+    r.y = (u32)(rlo >> 32);
+    r.z = (u32)rhi;
+    r.w = (u32)(lhi >> 32) ^ (u32)(rhi >> 32);
+    return r;
+}
+
+__device__ __forceinline__ f4 gpu_single_value(f4 n0, f4 n1, f4 n2, f4 n3,
+                                               float cnt, f4 rndC, u4 &out) {
+    f4 c = f4_splat(cnt);
+    f4 r = f4_zero();
+    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
+    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
+    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
+    gpu_round_compute(n0, n1, n2, n3, rndC, c, r);
+    r = f4_fmask(r, 0x807FFFFFu, 0x40000000u);
+    f4 rr = f4_mul(r, f4_splat(536870880.0f));
+    out.x = (u32)__float2int_rz(rr.x);
+    out.y = (u32)__float2int_rz(rr.y);
+    out.z = (u32)__float2int_rz(rr.z);
+    out.w = (u32)__float2int_rz(rr.w);
+    return r;
+}
+
 __device__ void cn_gpu_main_loop(u64 *sp, u32 idx) {
     f4 sum0 = f4_zero();
     for (int it = 0; it < 0xC000; it++) {
@@ -394,49 +400,50 @@ __device__ void cn_gpu_main_loop(u64 *sp, u32 idx) {
         f4 n0 = f4_from_u4(v0), n1 = f4_from_u4(v1);
         f4 n2 = f4_from_u4(v2), n3 = f4_from_u4(v3);
         f4 rc = sum0;
+        f4 g0 = f4_zero(), g1 = f4_zero(), g2 = f4_zero(), g3 = f4_zero();
+        u4 out2 = {0, 0, 0, 0};
 
-        f4 suma = f4_zero(), sumb = f4_zero();
-        u4 outv = {0, 0, 0, 0};
-        gpu_single_wrap(0, n0, n1, n2, n3, 1.34375f, rc, suma, outv);
-        gpu_single_wrap(1, n0, n2, n3, n1, 1.28125f, rc, suma, outv);
-        gpu_single_wrap(2, n0, n3, n1, n2, 1.359375f, rc, sumb, outv);
-        gpu_single_wrap(3, n0, n3, n2, n1, 1.3671875f, rc, sumb, outv);
-        f4 g0 = f4_add(suma, sumb);
-        gpu_store(sp, idx, 0, u4_xor(v0, outv));
-        u4 out2 = outv;
-
-        suma = f4_zero();
-        sumb = f4_zero();
-        outv = u4{0, 0, 0, 0};
-        gpu_single_wrap(0, n1, n0, n2, n3, 1.4296875f, rc, suma, outv);
-        gpu_single_wrap(1, n1, n2, n3, n0, 1.3984375f, rc, suma, outv);
-        gpu_single_wrap(2, n1, n3, n0, n2, 1.3828125f, rc, sumb, outv);
-        gpu_single_wrap(3, n1, n3, n2, n0, 1.3046875f, rc, sumb, outv);
-        f4 g1 = f4_add(suma, sumb);
-        gpu_store(sp, idx, 1, u4_xor(v1, outv));
-        out2 = u4_xor(out2, outv);
-
-        suma = f4_zero();
-        sumb = f4_zero();
-        outv = u4{0, 0, 0, 0};
-        gpu_single_wrap(0, n2, n1, n0, n3, 1.4140625f, rc, suma, outv);
-        gpu_single_wrap(1, n2, n0, n3, n1, 1.2734375f, rc, suma, outv);
-        gpu_single_wrap(2, n2, n3, n1, n0, 1.2578125f, rc, sumb, outv);
-        gpu_single_wrap(3, n2, n3, n0, n1, 1.2890625f, rc, sumb, outv);
-        f4 g2 = f4_add(suma, sumb);
-        gpu_store(sp, idx, 2, u4_xor(v2, outv));
-        out2 = u4_xor(out2, outv);
-
-        suma = f4_zero();
-        sumb = f4_zero();
-        outv = u4{0, 0, 0, 0};
-        gpu_single_wrap(0, n3, n1, n2, n0, 1.3203125f, rc, suma, outv);
-        gpu_single_wrap(1, n3, n2, n0, n1, 1.3515625f, rc, suma, outv);
-        gpu_single_wrap(2, n3, n0, n1, n2, 1.3359375f, rc, sumb, outv);
-        gpu_single_wrap(3, n3, n0, n2, n1, 1.4609375f, rc, sumb, outv);
-        f4 g3 = f4_add(suma, sumb);
-        gpu_store(sp, idx, 3, u4_xor(v3, outv));
-        out2 = u4_xor(out2, outv);
+        #pragma unroll 1
+        for (int grp = 0; grp < 4; grp++) {
+            f4 suma = f4_zero(), sumb = f4_zero();
+            u4 outv = {0, 0, 0, 0};
+            #pragma unroll 1
+            for (int w = 0; w < 4; w++) {
+                int k = grp * 4 + w;
+                f4 a0 = gpu_pick4(n0, n1, n2, n3, (int)CN_GPU_PERM[k][0]);
+                f4 a1 = gpu_pick4(n0, n1, n2, n3, (int)CN_GPU_PERM[k][1]);
+                f4 a2 = gpu_pick4(n0, n1, n2, n3, (int)CN_GPU_PERM[k][2]);
+                f4 a3 = gpu_pick4(n0, n1, n2, n3, (int)CN_GPU_PERM[k][3]);
+                u4 o;
+                f4 r = gpu_single_value(a0, a1, a2, a3, CN_GPU_CNT[k], rc, o);
+                if (w == 0) {
+                    suma = r;
+                } else if (w == 1) {
+                    suma = f4_add(suma, r);
+                } else if (w == 2) {
+                    sumb = r;
+                } else {
+                    sumb = f4_add(sumb, r);
+                }
+                if (w != 0) {
+                    o = gpu_rot_bytes(o, w);
+                }
+                outv = u4_xor(outv, o);
+            }
+            f4 g = f4_add(suma, sumb);
+            if (grp == 0) {
+                g0 = g;
+            } else if (grp == 1) {
+                g1 = g;
+            } else if (grp == 2) {
+                g2 = g;
+            } else {
+                g3 = g;
+            }
+            u4 vg = gpu_pick_u4(v0, v1, v2, v3, grp);
+            gpu_store(sp, idx, grp, u4_xor(vg, outv));
+            out2 = u4_xor(out2, outv);
+        }
 
         f4 tot = f4_add(f4_add(g0, g1), f4_add(g2, g3));
         tot = f4_fmask(tot, 0x7FFFFFFFu, 0u);
@@ -667,6 +674,376 @@ extern "C" __global__ void cn_ccx_hash(const u8 *blob, u32 blobLen, int nonceOff
     }
 
     cn_ccx_heavy_implode(sp, st, s_tab);
+    cn_keccakf(st);
+
+    u64 *out = outStates + (u64)idx * 25;
+    for (int i = 0; i < 25; i++) {
+        out[i] = st[i];
+    }
+}
+
+// ---- generic CryptoNight kernel for the classic variants ----
+
+#define CNF_V1 1u
+#define CNF_V2 2u
+#define CNF_REVERSE 4u
+#define CNF_HEAVY 8u
+#define CNF_XHV 16u
+#define CNF_RTO 32u
+#define CNF_RAND 64u
+#define CNF_HEAVY_SR 128u
+
+// cn_single_round_heavy mirrors gohome's CnSingleRoundHeavyGo: the key is
+// mixed with the complemented scratchpad word and returned as the new block.
+__device__ void cn_single_round_heavy(u64 *dst, u64 src0, u64 src1, u64 rkey0, u64 rkey1, const u32 *tab) {
+    u32 xx0 = ~(u32)src0, xx1 = ~(u32)(src0 >> 32);
+    u32 xx2 = ~(u32)src1, xx3 = ~(u32)(src1 >> 32);
+    u32 kk0 = (u32)rkey0, kk1 = (u32)(rkey0 >> 32);
+    u32 kk2 = (u32)rkey1, kk3 = (u32)(rkey1 >> 32);
+    kk0 ^= tab[TAB_TER0 + (xx0 & 255u)] ^ tab[TAB_TER1 + ((xx1 >> 8) & 255u)] ^
+           tab[TAB_TER2 + ((xx2 >> 16) & 255u)] ^ tab[TAB_TER3 + ((xx3 >> 24) & 255u)];
+    xx0 ^= kk0;
+    kk1 ^= tab[TAB_TER0 + (xx1 & 255u)] ^ tab[TAB_TER1 + ((xx2 >> 8) & 255u)] ^
+           tab[TAB_TER2 + ((xx3 >> 16) & 255u)] ^ tab[TAB_TER3 + ((xx0 >> 24) & 255u)];
+    xx1 ^= kk1;
+    kk2 ^= tab[TAB_TER0 + (xx2 & 255u)] ^ tab[TAB_TER1 + ((xx3 >> 8) & 255u)] ^
+           tab[TAB_TER2 + ((xx0 >> 16) & 255u)] ^ tab[TAB_TER3 + ((xx1 >> 24) & 255u)];
+    xx2 ^= kk2;
+    kk3 ^= tab[TAB_TER0 + (xx3 & 255u)] ^ tab[TAB_TER1 + ((xx0 >> 8) & 255u)] ^
+           tab[TAB_TER2 + ((xx1 >> 16) & 255u)] ^ tab[TAB_TER3 + ((xx2 >> 24) & 255u)];
+    dst[0] = (u64)kk0 | ((u64)kk1 << 32);
+    dst[1] = (u64)kk2 | ((u64)kk3 << 32);
+}
+
+// cn_v2_sqrt mirrors v2Sqrt in cn_ext.go. The float64 square root must be
+// rounded once, exactly like Go's math.Sqrt.
+__device__ u64 cn_v2_sqrt(u64 in) {
+    double d = __dsqrt_rn(__dadd_rn((double)in, 18446744073709551616.0));
+    u64 out = (u64)__dsub_rn(__dmul_rn(d, 2.0), 8589934592.0);
+    u64 s = out >> 1;
+    u64 b = out & 1;
+    u64 r = s * (s + b) + (out << 32);
+    if (r + b > in) {
+        out--;
+    }
+    return out;
+}
+
+// cn_v4_random_math executes the cn/r program built by cnV4RandomMathInit.
+__device__ void cn_v4_random_math(const u32 *prog, u32 r[9]) {
+    for (int i = 0; i < 70; i++) {
+        u32 w0 = prog[2 * i];
+        u32 op = w0 & 255u;
+        u32 dst = (w0 >> 8) & 255u;
+        u32 src = (w0 >> 16) & 255u;
+        u32 c = prog[2 * i + 1];
+        u32 sv = r[src];
+        u32 dv = r[dst];
+        switch (op) {
+        case 0:
+            dv *= sv;
+            break;
+        case 1:
+            dv += sv + c;
+            break;
+        case 2:
+            dv -= sv;
+            break;
+        case 3: {
+            u32 sh = sv % 32u;
+            dv = (dv >> sh) | (dv << ((32u - sh) % 32u));
+            break;
+        }
+        case 4: {
+            u32 sh = sv % 32u;
+            dv = (dv << sh) | (dv >> ((32u - sh) % 32u));
+            break;
+        }
+        case 5:
+            dv ^= sv;
+            break;
+        default:
+            return;
+        }
+        r[dst] = dv;
+    }
+}
+
+__device__ __forceinline__ void cn_mix_and_propagate(u64 *x) {
+    u64 tmp0 = x[0], tmp1 = x[1];
+    for (int j = 0; j < 14; j += 2) {
+        x[j] ^= x[j + 2];
+        x[j + 1] ^= x[j + 3];
+    }
+    x[14] ^= tmp0;
+    x[15] ^= tmp1;
+}
+
+__device__ void cn_variant_main(u64 *sp, u64 st[25], u32 iterations, u32 mask,
+                                u32 flags, u64 tweak, const u32 *tab,
+                                const u32 *prog) {
+    u64 a0 = st[0] ^ st[4], a1 = st[1] ^ st[5];
+    u64 b0 = st[2] ^ st[6], b1 = st[3] ^ st[7];
+    u64 e0 = 0, e1 = 0;
+    u64 divResult = 0, sqrtResult = 0;
+    u32 r[9];
+    if (flags & CNF_V2) {
+        e0 = st[8] ^ st[10];
+        e1 = st[9] ^ st[11];
+        divResult = st[12];
+        sqrtResult = st[13];
+    }
+    if (flags & CNF_RAND) {
+        r[0] = (u32)st[12];
+        r[1] = (u32)(st[12] >> 32);
+        r[2] = (u32)st[13];
+        r[3] = (u32)(st[13] >> 32);
+        r[4] = 0;
+        r[5] = 0;
+        r[6] = 0;
+        r[7] = 0;
+        r[8] = 0;
+    }
+    u64 idx0 = a0;
+    for (u32 it = 0; it < iterations; it++) {
+        u64 _a0 = a0, _a1 = a1;
+        u32 addr = (flags & CNF_HEAVY) ? (u32)((idx0 & (u64)mask) >> 3)
+                                       : (u32)((a0 & (u64)mask) >> 3);
+        u64 c0, c1;
+        if (flags & CNF_HEAVY_SR) {
+            u64 dst[2];
+            cn_single_round_heavy(dst, sp[addr], sp[addr + 1], a0, a1, tab);
+            c0 = dst[0];
+            c1 = dst[1];
+        } else {
+            u64 dst[2];
+            cn_single_round(dst, sp[addr], sp[addr + 1], a0, a1, tab);
+            c0 = dst[0];
+            c1 = dst[1];
+        }
+        u64 ch0_0 = 0, ch0_1 = 0, ch1_0 = 0, ch1_1 = 0, ch2_0 = 0, ch2_1 = 0;
+        if (flags & CNF_V2) {
+            u32 o0 = addr ^ 2u, o1 = addr ^ 4u, o2 = addr ^ 6u;
+            if (flags & CNF_REVERSE) {
+                ch0_0 = sp[o2]; ch0_1 = sp[o2 + 1];
+                ch1_0 = sp[o1]; ch1_1 = sp[o1 + 1];
+                ch2_0 = sp[o0]; ch2_1 = sp[o0 + 1];
+            } else {
+                ch0_0 = sp[o0]; ch0_1 = sp[o0 + 1];
+                ch1_0 = sp[o1]; ch1_1 = sp[o1 + 1];
+                ch2_0 = sp[o2]; ch2_1 = sp[o2 + 1];
+            }
+            sp[o0] = ch2_0 + e0; sp[o0 + 1] = ch2_1 + e1;
+            sp[o2] = ch1_0 + _a0; sp[o2 + 1] = ch1_1 + _a1;
+            sp[o1] = ch0_0 + b0; sp[o1 + 1] = ch0_1 + b1;
+            if (flags & CNF_RAND) {
+                c0 = (c0 ^ ch2_0) ^ (ch0_0 ^ ch1_0);
+                c1 = (c1 ^ ch2_1) ^ (ch0_1 ^ ch1_1);
+            }
+        }
+        sp[addr] = b0 ^ c0;
+        sp[addr + 1] = b1 ^ c1;
+        if (flags & CNF_V1) {
+            u64 t = sp[addr + 1] >> 24;
+            t = (((~t) & 1ULL) << 4) | (((((~t) & 1ULL) << 4) & t) << 1) | ((t & 32ULL) >> 1);
+            sp[addr + 1] ^= t << 24;
+        }
+        u64 d0, d1;
+        if (flags & CNF_RAND) {
+            addr = (u32)((c0 & (u64)mask) >> 3);
+            d0 = sp[addr];
+            d1 = sp[addr + 1];
+            d0 ^= (u64)(u32)(r[0] + r[1]) | ((u64)(u32)(r[2] + r[3]) << 32);
+            r[4] = (u32)a0;
+            r[5] = (u32)a1;
+            r[6] = (u32)b0;
+            r[7] = (u32)e0;
+            r[8] = (u32)e1;
+            cn_v4_random_math(prog, r);
+            a0 ^= (u64)r[2] | ((u64)r[3] << 32);
+            a1 ^= (u64)r[0] | ((u64)r[1] << 32);
+            u64 hi = __umul64hi(c0, d0);
+            u64 lo = c0 * d0;
+            u32 o0 = addr ^ 2u, o1 = addr ^ 4u, o2 = addr ^ 6u;
+            ch0_0 = sp[o0]; ch0_1 = sp[o0 + 1];
+            ch1_0 = sp[o1]; ch1_1 = sp[o1 + 1];
+            ch2_0 = sp[o2]; ch2_1 = sp[o2 + 1];
+            sp[o0] = ch2_0 + e0; sp[o0 + 1] = ch2_1 + e1;
+            sp[o2] = ch1_0 + _a0; sp[o2 + 1] = ch1_1 + _a1;
+            sp[o1] = ch0_0 + b0; sp[o1 + 1] = ch0_1 + b1;
+            c0 = (c0 ^ ch2_0) ^ (ch0_0 ^ ch1_0);
+            c1 = (c1 ^ ch2_1) ^ (ch0_1 ^ ch1_1);
+            a0 += hi;
+            a1 += lo;
+            sp[addr] = a0;
+            sp[addr + 1] = a1;
+            a0 ^= d0;
+            a1 ^= d1;
+            e0 = b0;
+            e1 = b1;
+            b0 = c0;
+            b1 = c1;
+            continue;
+        }
+        addr = (u32)((c0 & (u64)mask) >> 3);
+        d0 = sp[addr];
+        d1 = sp[addr + 1];
+        if (flags & CNF_V2) {
+            d0 ^= divResult ^ (sqrtResult << 32);
+            u64 divisor = ((c0 + (sqrtResult << 1)) & 0xffffffffULL) | 0x80000001ULL;
+            divResult = ((c1 / divisor) & 0xffffffffULL) | ((c1 % divisor) << 32);
+            sqrtResult = cn_v2_sqrt(c0 + divResult);
+        }
+        u64 hi = __umul64hi(c0, d0);
+        u64 lo = c0 * d0;
+        if (flags & CNF_V2) {
+            u32 o0 = addr ^ 2u, o1 = addr ^ 4u, o2 = addr ^ 6u;
+            ch0_0 = sp[o0]; ch0_1 = sp[o0 + 1];
+            ch1_0 = sp[o1]; ch1_1 = sp[o1 + 1];
+            ch2_0 = sp[o2]; ch2_1 = sp[o2 + 1];
+            ch0_0 ^= hi;
+            ch0_1 ^= lo;
+            hi ^= ch1_0;
+            lo ^= ch1_1;
+            if (flags & CNF_REVERSE) {
+                sp[o0] = ch0_0 + e0; sp[o0 + 1] = ch0_1 + e1;
+                sp[o2] = ch1_0 + _a0; sp[o2 + 1] = ch1_1 + _a1;
+                sp[o1] = ch2_0 + b0; sp[o1 + 1] = ch2_1 + b1;
+            } else {
+                sp[o0] = ch2_0 + e0; sp[o0 + 1] = ch2_1 + e1;
+                sp[o2] = ch1_0 + _a0; sp[o2 + 1] = ch1_1 + _a1;
+                sp[o1] = ch0_0 + b0; sp[o1 + 1] = ch0_1 + b1;
+            }
+        }
+        a0 += hi;
+        a1 += lo;
+        sp[addr] = a0;
+        sp[addr + 1] = a1;
+        if (flags & CNF_RTO) {
+            sp[addr + 1] ^= a0;
+        }
+        if (flags & CNF_V1) {
+            sp[addr + 1] ^= tweak;
+        }
+        a0 ^= d0;
+        a1 ^= d1;
+        if (flags & CNF_V2) {
+            e0 = b0;
+            e1 = b1;
+        }
+        if (flags & CNF_HEAVY) {
+            idx0 = a0;
+            u32 ia = (u32)((idx0 & (u64)mask) >> 3);
+            u64 n = sp[ia];
+            u32 dd = (u32)sp[ia + 1];
+            long long q = (long long)n / (long long)(int)(dd | 5u);
+            sp[ia] = n ^ (u64)q;
+            if (flags & CNF_XHV) {
+                dd = ~dd;
+            }
+            idx0 = (u64)(long long)(int)dd ^ (u64)q;
+        }
+        b0 = c0;
+        b1 = c1;
+    }
+}
+
+extern "C" __global__ void cn_variant_hash(const u8 *blob, u32 blobLen, int nonceOffset,
+                                           u32 nonceBase, u32 count, u32 flags,
+                                           u32 iterations, u32 mask, u32 memWords,
+                                           const u32 *prog, const u32 *tables,
+                                           u64 *scratch, u64 *outStates, int perSlot) {
+    __shared__ u32 s_tab[TAB_WORDS];
+    for (int i = threadIdx.x; i < TAB_WORDS; i += blockDim.x) {
+        s_tab[i] = tables[i];
+    }
+    __syncthreads();
+    u32 idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= count) {
+        return;
+    }
+    const u8 *in = perSlot ? blob + (u64)idx * (u64)blobLen : blob;
+
+    u64 st[25];
+    cn_keccak_state(st, in, blobLen, nonceOffset, nonceBase, idx);
+    u64 *sp = scratch + (u64)idx * (u64)memWords;
+
+    u64 tweak = 0;
+    if (flags & CNF_V1) {
+        u64 v = 0;
+        for (int k = 0; k < 8; k++) {
+            u32 pos = 35u + (u32)k;
+            u8 b = 0;
+            if (pos < blobLen) {
+                b = in[pos];
+                if (nonceOffset >= 0 && pos >= (u32)nonceOffset && pos < (u32)nonceOffset + 4u) {
+                    b = (u8)((nonceBase + idx) >> (8u * (pos - (u32)nonceOffset)));
+                }
+            }
+            v |= ((u64)b) << (8u * k);
+        }
+        tweak = v ^ st[24];
+    }
+
+    u32 rk[40];
+    cn_expand_key(st, rk, s_tab);
+    u64 blocks[16];
+    for (int i = 0; i < 16; i++) {
+        blocks[i] = st[8 + i];
+    }
+    if (flags & CNF_HEAVY) {
+        for (int i = 0; i < 16; i++) {
+            for (int j = 0; j < 16; j += 2) {
+                cn_rounds(&blocks[j], rk, s_tab);
+            }
+            cn_mix_and_propagate(blocks);
+        }
+    }
+    for (u32 i = 0; i < memWords; i += 16) {
+        for (int j = 0; j < 16; j += 2) {
+            cn_rounds(&blocks[j], rk, s_tab);
+        }
+        for (int j = 0; j < 16; j++) {
+            sp[i + j] = blocks[j];
+        }
+    }
+
+    cn_variant_main(sp, st, iterations, mask, flags, tweak, s_tab, prog);
+
+    cn_expand_key(st + 4, rk, s_tab);
+    u64 tmp[16];
+    for (int i = 0; i < 16; i++) {
+        tmp[i] = st[8 + i];
+    }
+    if (flags & CNF_HEAVY) {
+        for (int pass = 0; pass < 2; pass++) {
+            for (u32 i = 0; i < memWords; i += 16) {
+                for (int j = 0; j < 16; j += 2) {
+                    tmp[j] ^= sp[i + j];
+                    tmp[j + 1] ^= sp[i + j + 1];
+                    cn_rounds(&tmp[j], rk, s_tab);
+                }
+                cn_mix_and_propagate(tmp);
+            }
+        }
+        for (int i = 0; i < 16; i++) {
+            for (int j = 0; j < 16; j += 2) {
+                cn_rounds(&tmp[j], rk, s_tab);
+            }
+            cn_mix_and_propagate(tmp);
+        }
+    } else {
+        for (u32 i = 0; i < memWords; i += 16) {
+            for (int j = 0; j < 16; j += 2) {
+                tmp[j] ^= sp[i + j];
+                tmp[j + 1] ^= sp[i + j + 1];
+                cn_rounds(&tmp[j], rk, s_tab);
+            }
+        }
+    }
+    for (int i = 0; i < 16; i++) {
+        st[8 + i] = tmp[i];
+    }
     cn_keccakf(st);
 
     u64 *out = outStates + (u64)idx * 25;

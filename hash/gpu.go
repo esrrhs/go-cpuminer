@@ -1,18 +1,20 @@
 package hash
 
 // gpuBatchCount is the number of consecutive nonces hashed by one KawPow GPU
-// batch. It must divide kReserveCount (32768) so a batch never crosses a
-// worker's reserved nonce block, which keeps the batch path equivalent to
-// calling nextRound once per nonce.
+// batch and the upper bound for the other batch families. The worker caps
+// every batch at the nonces left in its reserved block, so a batch never
+// crosses a block boundary and the batch path stays equivalent to calling
+// nextRound once per nonce.
 const gpuBatchCount = 8192
 
 // cnCCXAlgo is Conceal's original CryptoNight variant; it has a CUDA kernel
 // alongside cn/gpu.
 const cnCCXAlgo = "cn/ccx"
 
-// GPUAlgo reports whether the CUDA backend accelerates algo. KawPow and the
-// two CryptoNight GPU variants have kernels; every other algorithm always
-// hashes on the CPU.
+// GPUAlgo reports whether the CUDA backend accelerates algo. Every algorithm
+// in this package has a CUDA kernel; RandomX only runs on the GPU in full
+// memory mode and falls back to the CPU in light mode or when a kernel or
+// allocation failed.
 func GPUAlgo(algo string) bool {
 	if !GPUAvailable() {
 		return false
@@ -22,6 +24,27 @@ func GPUAlgo(algo string) bool {
 		return true
 	case cnGPUAlgo, cnCCXAlgo:
 		return gpuCNReady()
+	}
+	if _, ok := cnGenericParams(algo); ok {
+		return gpuCNReady()
+	}
+	if _, ok := argon2Variants[algo]; ok {
+		return gpuArgon2Ready()
+	}
+	if algo == astrobwtAlgo {
+		return gpuAstroBWTReady()
+	}
+	if algo == verusHashAlgo {
+		return gpuVerusReady()
+	}
+	if _, ok := yespowerVariants[algo]; ok {
+		return gpuYespowerReady()
+	}
+	if algo == grAlgo {
+		return gpuGhostRiderReady()
+	}
+	if _, ok := rxConfigs[algo]; ok {
+		return gpuRandomXReady() && !rxLight.Load()
 	}
 	return false
 }
@@ -35,7 +58,25 @@ func GPUBatchSize(algo string) int {
 	if algo == kawpowAlgo {
 		return gpuBatchCount
 	}
-	return gpuCNBatch()
+	if _, ok := argon2Variants[algo]; ok {
+		return gpuArgon2Batch(algo)
+	}
+	if algo == astrobwtAlgo {
+		return gpuAstroBWTBatch()
+	}
+	if algo == verusHashAlgo {
+		return gpuVerusBatch()
+	}
+	if _, ok := yespowerVariants[algo]; ok {
+		return gpuYespowerBatch(algo)
+	}
+	if algo == grAlgo {
+		return gpuGhostRiderBatch()
+	}
+	if _, ok := rxConfigs[algo]; ok {
+		return gpuRandomXBatch(algo)
+	}
+	return gpuCNBatchFor(algo)
 }
 
 // GPUNonceOffset returns the nonce offset used by a benchmark or test blob for
@@ -80,7 +121,121 @@ func (h *Hasher) SumMixBatch(blob []byte, algo string, height uint64, seed []byt
 		return hashes, mixes, true
 	}
 
-	if count > gpuCNBatch() || len(blob) == 0 || len(blob) > 4096 {
+	if algo == astrobwtAlgo {
+		if count > gpuAstroBWTBatch() || len(blob) == 0 || len(blob) > 4096 {
+			return nil, nil, false
+		}
+		if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
+			return nil, nil, false
+		}
+		total := count * 32
+		if cap(h.gpuOutBuf) < total {
+			h.gpuOutBuf = make([]byte, total)
+		} else {
+			h.gpuOutBuf = h.gpuOutBuf[:total]
+		}
+		if !gpuAstroBWTBatchHash(blob, count, nonceOffset, h.gpuOutBuf) {
+			return nil, nil, false
+		}
+		return h.gpuOutBuf[:total], nil, true
+	}
+
+	if _, ok := argon2Variants[algo]; ok {
+		if count > gpuArgon2Batch(algo) || len(blob) == 0 || len(blob) > 4096 {
+			return nil, nil, false
+		}
+		if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
+			return nil, nil, false
+		}
+		total := count * 32
+		if cap(h.gpuOutBuf) < total {
+			h.gpuOutBuf = make([]byte, total)
+		} else {
+			h.gpuOutBuf = h.gpuOutBuf[:total]
+		}
+		if !gpuArgon2BatchHash(blob, algo, count, nonceOffset, h.gpuOutBuf) {
+			return nil, nil, false
+		}
+		return h.gpuOutBuf[:total], nil, true
+	}
+
+	if algo == verusHashAlgo {
+		if count > gpuVerusBatch() || len(blob) == 0 || len(blob) > 4096 {
+			return nil, nil, false
+		}
+		if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
+			return nil, nil, false
+		}
+		total := count * 32
+		if cap(h.gpuOutBuf) < total {
+			h.gpuOutBuf = make([]byte, total)
+		} else {
+			h.gpuOutBuf = h.gpuOutBuf[:total]
+		}
+		if !gpuVerusBatchHash(blob, count, nonceOffset, h.gpuOutBuf) {
+			return nil, nil, false
+		}
+		return h.gpuOutBuf[:total], nil, true
+	}
+
+	if _, ok := yespowerVariants[algo]; ok {
+		if count > gpuYespowerBatch(algo) || len(blob) == 0 || len(blob) > 4096 {
+			return nil, nil, false
+		}
+		if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
+			return nil, nil, false
+		}
+		total := count * 32
+		if cap(h.gpuOutBuf) < total {
+			h.gpuOutBuf = make([]byte, total)
+		} else {
+			h.gpuOutBuf = h.gpuOutBuf[:total]
+		}
+		if !gpuYespowerBatchHash(blob, algo, count, nonceOffset, h.gpuOutBuf) {
+			return nil, nil, false
+		}
+		return h.gpuOutBuf[:total], nil, true
+	}
+
+	if algo == grAlgo {
+		if count > gpuGhostRiderBatch() || len(blob) != 80 {
+			return nil, nil, false
+		}
+		if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
+			return nil, nil, false
+		}
+		total := count * 32
+		if cap(h.gpuOutBuf) < total {
+			h.gpuOutBuf = make([]byte, total)
+		} else {
+			h.gpuOutBuf = h.gpuOutBuf[:total]
+		}
+		if !gpuGhostRiderBatchHash(blob, count, nonceOffset, h.gpuOutBuf) {
+			return nil, nil, false
+		}
+		return h.gpuOutBuf[:total], nil, true
+	}
+
+	if _, ok := rxConfigs[algo]; ok {
+		if count > gpuRandomXBatch(algo) || len(blob) == 0 || len(blob) > 4096 || len(seed) == 0 {
+			return nil, nil, false
+		}
+		if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
+			return nil, nil, false
+		}
+		total := count * 32
+		if cap(h.gpuOutBuf) < total {
+			h.gpuOutBuf = make([]byte, total)
+		} else {
+			h.gpuOutBuf = h.gpuOutBuf[:total]
+		}
+		if !gpuRandomXBatchHash(blob, algo, seed, count, nonceOffset, h.gpuOutBuf) {
+			return nil, nil, false
+		}
+		return h.gpuOutBuf[:total], nil, true
+	}
+
+	if count > gpuCNBatchFor(algo) || len(blob) == 0 || len(blob) > 4096 {
 		return nil, nil, false
 	}
 	if nonceOffset >= 0 && nonceOffset+4 > len(blob) {
@@ -92,7 +247,7 @@ func (h *Hasher) SumMixBatch(blob []byte, algo string, height uint64, seed []byt
 	} else {
 		h.gpuOutBuf = h.gpuOutBuf[:total]
 	}
-	if !gpuCNBatchHash(blob, algo, count, nonceOffset, h.gpuOutBuf) {
+	if !gpuCNBatchHash(blob, algo, height, count, nonceOffset, h.gpuOutBuf) {
 		return nil, nil, false
 	}
 	return h.gpuOutBuf[:total], nil, true

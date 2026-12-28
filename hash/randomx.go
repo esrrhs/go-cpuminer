@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	randomx "git.gammaspectra.live/P2Pool/go-randomx/v5"
 	"github.com/esrrhs/gohome/loggo"
@@ -200,6 +201,46 @@ func (p *rxPoolType) build(algo string, seed []byte, light bool) (*rxEntry, erro
 	p.Unlock()
 
 	return e, nil
+}
+
+// pinFull returns the full-mode dataset for algo/seed, building it if needed,
+// and keeps a reference on the pool entry until release is called. The byte
+// slice aliases the dataset memory owned by the entry.
+func (p *rxPoolType) pinFull(algo string, seed []byte) (*rxEntry, []byte, error) {
+	if _, ok := rxConfigs[algo]; !ok {
+		return nil, nil, fmt.Errorf("randomx config unknown for %q", algo)
+	}
+	if len(seed) == 0 {
+		return nil, nil, errors.New("randomx requires a seed")
+	}
+
+	key := rxKey(algo, seed, false)
+	for {
+		p.Lock()
+		if e, ok := p.entries[key]; ok {
+			if !e.full || e.dataset == nil {
+				p.Unlock()
+				return nil, nil, fmt.Errorf("randomx full dataset unavailable for %s", algo)
+			}
+			e.refs++
+			p.current = key
+			p.cleanupLocked()
+			p.Unlock()
+
+			mem := e.dataset.Memory()
+			if len(mem) == 0 {
+				p.release(e)
+				return nil, nil, fmt.Errorf("randomx dataset empty for %s", algo)
+			}
+			data := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(mem))), len(mem)*64)
+			return e, data, nil
+		}
+		p.Unlock()
+
+		if _, err := p.build(algo, seed, false); err != nil {
+			return nil, nil, err
+		}
+	}
 }
 
 // acquire returns an entry with one reference taken and a private VM for the

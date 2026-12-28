@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 
+	"github.com/esrrhs/go-cpuminer/internal/yespoweravx"
 	"golang.org/x/crypto/pbkdf2"
 )
 
@@ -166,6 +167,9 @@ func blockmixSalsa(b []uint32, rounds int) {
 }
 
 func (c *yespowerCtx) pwxform(x []uint32) {
+	if c.version == yespower05 && yespoweravx.Pwxform05(x, c.s0, c.s1, c.smask) {
+		return
+	}
 	w := c.w
 	s0 := c.s0
 	s1 := c.s1

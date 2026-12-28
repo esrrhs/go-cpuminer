@@ -26,3 +26,31 @@ func TestWorkerJobRounds(t *testing.T) {
 		t.Fatalf("blob buffer = %d", len(wj.blob()))
 	}
 }
+
+func TestWorkerJobRemainingReserve(t *testing.T) {
+	job := &Job{algorithm: NewAlgorithm("cn/0")}
+	if !job.setBlob(TEST_BLOB) {
+		t.Fatal("blob")
+	}
+	wj := &WorkerJob{non: &Nonce{}}
+	wj.add(job, 1, kReserveCount)
+	if got := wj.remainingReserve(); got != kReserveCount {
+		t.Fatalf("fresh reserve = %d, want %d", got, kReserveCount)
+	}
+	if !wj.nextRound(kReserveCount, 1) {
+		t.Fatal("nextRound")
+	}
+	if got := wj.remainingReserve(); got != kReserveCount-1 {
+		t.Fatalf("after one round = %d, want %d", got, kReserveCount-1)
+	}
+	wj.rounds = kReserveCount - 1
+	if got := wj.remainingReserve(); got != 1 {
+		t.Fatalf("last nonce = %d, want 1", got)
+	}
+	if !wj.nextRound(kReserveCount, 1) {
+		t.Fatal("boundary nextRound")
+	}
+	if got := wj.remainingReserve(); got != kReserveCount {
+		t.Fatalf("wrapped reserve = %d, want %d", got, kReserveCount)
+	}
+}

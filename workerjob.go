@@ -63,6 +63,16 @@ func (wj *WorkerJob) add(job *Job, sequence uint64, reserveCount uint32) {
 	wj.setNonce1(n1)
 }
 
+// remainingReserve reports how many nonces are left in the current
+// kReserveCount block before nextRound reserves a new one.
+func (wj *WorkerJob) remainingReserve() int {
+	r := wj.rounds & (kReserveCount - 1)
+	if r == 0 {
+		return kReserveCount
+	}
+	return kReserveCount - int(r)
+}
+
 func (wj *WorkerJob) nextRound(rounds uint32, roundSize uint32) bool {
 	wj.rounds++
 	if (wj.rounds & (rounds - 1)) == 0 {

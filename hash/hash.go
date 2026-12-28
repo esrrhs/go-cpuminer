@@ -117,6 +117,11 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return nil
 	}
 	if _, ok := rxConfigs[algo]; ok {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return h.sumRandomX(blob, algo, seed)
 	}
 	if algo == cnGPUAlgo {
@@ -128,9 +133,19 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return h.cnExtState(cnGPUMem).sumGPU(blob)
 	}
 	if algo == astrobwtAlgo {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return astrobwtSum(blob)
 	}
 	if algo == grAlgo {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return h.ghostRiderSum(blob)
 	}
 	if algo == kawpowAlgo {
@@ -142,21 +157,41 @@ func (h *Hasher) Sum(blob []byte, algo string, height uint64, seed []byte) []byt
 		return kawpowSum(blob, height)
 	}
 	if algo == verusHashAlgo {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return verusHash(blob)
 	}
 	if v, ok := yespowerVariants[algo]; ok {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return yespowerSum(blob, v)
 	}
 	if _, ok := argon2Variants[algo]; ok {
+		if GPUAvailable() && GPUAlgo(algo) {
+			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+				return out
+			}
+		}
 		return argon2Sum(algo, blob)
 	}
 	if v, ok := cnExtVariants[algo]; ok {
-		if algo == cnCCXAlgo && GPUAvailable() {
+		if GPUAvailable() && GPUAlgo(algo) {
 			if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
 				return out
 			}
 		}
 		return h.cnExtState(v.memBytes).sum(v, blob)
+	}
+	if _, ok := cnClassicParams[algo]; ok && GPUAvailable() {
+		if out, _, ok := h.SumMixBatch(blob, algo, height, seed, 1, -1); ok {
+			return out
+		}
 	}
 	if h.cn == nil || !Supported(algo) {
 		return nil

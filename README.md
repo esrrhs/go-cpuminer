@@ -20,7 +20,7 @@ CPU miner written in pure Go.
 - Kryptokrona uses CryptoNight Lite v1, so mine it with `-algo cn-lite/1`
 - Stratum 2.0 over plain TCP or TLS; Bitcoin Stratum (`-protocol bitcoin`) implements `mining.subscribe`/`authorize`/`notify`/`submit` for `gr`, `kawpow/rvn`, `verushash`, the yescrypt variants and the yespower family; Verus pools (`-protocol verus`) use the same calls with the extra sapling root and solution header fields
 - RandomX uses a 256 MiB cache and a ~2 GiB dataset by default; `-rx-light` skips the dataset at a large speed cost
-- Optional CUDA backend for `kawpow/rvn`, `cn/gpu` and `cn/ccx` behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go
+- Optional CUDA backend for `kawpow/rvn`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds), the three Argon2 algorithms, `astrobwt`, `verushash`, all yespower variants, the four yescrypt variants, GhostRider (`gr`, with its 15 core hashes and six CN rounds) and the five RandomX variants (`rx/0`, `rx/wow`, `rx/arq`, `rx/sfx`, `rx/keva` in full-memory mode) behind the `cuda` build tag (cgo + NVIDIA driver; kernels are compiled at runtime with NVRTC, with embedded compute_61 PTX as fallback); the default build stays pure Go. RandomX light mode (`-rx-light`) stays on the CPU
 - Jobs for unimplemented algorithms are rejected instead of hashed with the wrong function
 
 ## Build
@@ -29,13 +29,13 @@ CPU miner written in pure Go.
 go build
 ```
 
-Optional CUDA build (KawPow, cn/gpu, cn/ccx):
+Optional CUDA build (KawPow, CryptoNight, Argon2, AstroBWT, VerusHash, yespower/yescrypt, GhostRider and RandomX):
 
 ```
 go build -tags cuda
 ```
 
-The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; `cn/gpu` and `cn/ccx` keep one 2 MiB scratchpad per hash in VRAM and choose a batch size (power of two, 256-4096) from free VRAM (2048 hashes, 4 GiB, on an 8 GB card), falling back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
+The CUDA build needs cgo and a C compiler at build time. At runtime it loads `nvcuda.dll` / `libcuda.so.1` dynamically and only needs the NVIDIA driver; if an NVRTC library is present (`CPUMINER_NVRTC` or a CUDA Toolkit install) the kernels are compiled for the current GPU at startup, otherwise it falls back to the embedded compute_61 PTX. `CPUMINER_CUDA_NO_NVRTC=1` forces the embedded PTX. KawPow runs in batches of 8192 nonces; CryptoNight keeps one scratchpad per hash in VRAM (sized by the variant: 128 KiB to 4 MiB) and chooses a batch size from free VRAM (with a 1 GiB margin), the resident thread limit and SM balance, so an 8 GB GTX 1070 runs 2880 hashes per launch for 2 MiB variants, 3840 for 1 MiB and smaller scratchpads, and 1536 for 4 MiB `cn-heavy/*`. Argon2 keeps its 256 KiB or 1 MiB memory blocks per hash in the same shared scratchpad and picks a batch of up to 8192 hashes from free VRAM. AstroBWT needs about 10.3 MiB of workspace per hash (two stages of Salsa20 bytes plus two index arrays), so its batch is at most 512 hashes (about 5.1 GiB) on an 8 GB card and shrinks with free VRAM. VerusHash keeps a 9472-byte key workspace per hash (the 8832-byte CLHash key plus 640 bytes of keyed round constants) and batches up to 4096 hashes (about 37 MiB) on an 8 GB card; it uses software AES T-tables and CLMUL on GPUs without hardware AES. yespower/yescrypt keep the S-box slices (8 KiB for yespower 0.5, 96 KiB for yespower 1.0), the b/x blocks and the N*r*128-byte V array per hash (2 MiB to 16 MiB), so their batch size is computed from free VRAM with a 1 GiB margin and capped at 4096 (on an 8 GB card about 3079 for r=8/N=2048, 770 for r=32/N=2048, 772 for r=16/N=4096 and 386 for N=4096/r=32; 32-thread blocks, 16-thread blocks below 480 hashes). The kernel keeps pwxform scalars in registers, uses uint4 S-box/b/x accesses, a rolling SHA-256 schedule and fast PBKDF2 paths. GhostRider keeps a 64-byte ring per round and per hash (18 rounds) and uses the largest GhostRider CN scratchpad (2 MiB) per hash for its three CN rounds, batching up to 1024 hashes (about 2 GiB). RandomX runs in full-memory mode only: the ~2 GiB dataset is pinned in VRAM and replaced when the seed or variant changes, and each hash needs a scratchpad slot (L3 plus the 4 KiB compiled program and 2.2 KiB entropy buffers, about L3 + 6.1 KiB). Each thread keeps its 256-byte register file in shared memory (32-thread blocks, 264-byte stride, 8448 bytes of dynamic shared memory); compiled programs are stored transposed across the batch so threads at the same pc fetch contiguous instructions, the interpreter hoists the single scratchpad load per VM instruction and prefetches the next instruction, and the batch is rounded down to a multiple of 32 that fits next to the dataset with a 480 MiB margin and within the kernel's resident thread capacity (11 blocks per SM, 5280 threads, on a GTX 1070), so an 8 GB card gets 5280 for `rx/arq`, 4608 for `rx/wow`/`rx/keva` and 2304 for `rx/0`/`rx/sfx`; light mode (`-rx-light`) and VM configurations other than the fixed ones compiled into the kernel stay on the CPU. All of them fall back to the CPU if VRAM is insufficient. The default build and the release matrix stay pure Go and do not enable CUDA.
 
 Cross-compile all platforms and zip artifacts:
 
@@ -122,7 +122,7 @@ HashVault on `:443` uses a self-signed certificate:
 
 KawPow exists here to validate the algorithm on a CPU: one thread produces roughly 70 H/s, against GPU rigs several orders of magnitude faster. A KawPow pool job carries a 32-byte header hash and a block height, so the miner hashes `header_hash || nonce` (8-byte nonce) and submits `[user, job_id, nonce, mix_hash]`. Only the top 64 bits of the hash are compared against the share target.
 
-With `-tags cuda`, `kawpow/rvn` runs on an NVIDIA GPU by default (`-gpu=false` disables it, `-gpu-device` picks the card). The GPU builds the epoch DAG in VRAM: current mainnet epochs need about 6 GiB, and if the GPU cannot fit the DAG (or no CUDA device is available) the miner logs the reason once and keeps hashing on the CPU. Measured on a GTX 1070 (8 GB, compute 6.1, epoch 0, batch of 8192 nonces): about 0.83 MH/s under desktop load and about 1.25 MH/s on an idle GPU. Workers share one GPU and batches run one at a time, so `-thread 1` is usually fastest. Other algorithms still run on the CPU.
+With `-tags cuda`, `kawpow/rvn` runs on an NVIDIA GPU by default (`-gpu=false` disables it, `-gpu-device` picks the card). The GPU builds the epoch DAG in VRAM: current mainnet epochs need about 6 GiB, and if the GPU cannot fit the DAG (or no CUDA device is available) the miner logs the reason once and keeps hashing on the CPU. Measured on a GTX 1070 (8 GB, compute 6.1, epoch 0, batch of 8192 nonces): about 0.83 MH/s under desktop load and about 1.25 MH/s on an idle GPU. Workers share one GPU and batches run one at a time, so `-thread 1` is usually fastest. Every other algorithm in this repository also has a CUDA path in a `cuda` build (see Build above for batch and VRAM limits); RandomX light mode stays on the CPU.
 
 ### Fennec (yescryptr16)
 
@@ -130,9 +130,9 @@ With `-tags cuda`, `kawpow/rvn` runs on an NVIDIA GPU by default (`-gpu=false` d
 ./go-cpuminer -server fnnc.pool-pay.com:4100 -user <your-fennec-wallet> -pass x -algo yescryptr16 -protocol bitcoin
 ```
 
-The yescrypt algorithms (`yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`) and the yespower family run on Bitcoin Stratum. Their pools send a share difficulty 65536 times the Bitcoin value, so the miner divides `mining.set_difficulty` by 65536 before building the target; without that every share is rejected. The pure Go hash is around 18 H/s per thread for yescryptr16, far behind the SIMD miners, so use it where correctness matters more than hashrate.
+The yescrypt algorithms (`yescrypt`, `yescryptr8`, `yescryptr16`, `yescryptr32`) and the yespower family run on Bitcoin Stratum. Their pools send a share difficulty 65536 times the Bitcoin value, so the miner divides `mining.set_difficulty` by 65536 before building the target; without that every share is rejected. On amd64 the pure Go build now runs yescrypt 0.5 `pwxform` in an AVX2 assembly kernel (`internal/yespoweravx`, runtime CPUID/XGETBV detection, scalar fallback when AVX2 is unavailable or on other architectures/platforms), lifting yescryptr16 to about 49 H/s per thread (20.3 ms per hash) and the other yescrypt/yespower 0.5 variants by roughly 1.8-2x; the yespower 1.0 variants keep the scalar path. It is still far behind dedicated SIMD miners, so use it where correctness matters more than hashrate.
 
-### Verus (VerusHash 2.2)
+### Verus (VerusHash 2.2 / 2.3)
 
 ```
 ./go-cpuminer -server <verus-pool>:<port> -user <your-verus-wallet> -pass x -algo verushash -protocol verus
@@ -143,18 +143,20 @@ Verus pools speak Stratum, but their jobs are not Bitcoin jobs. The pool builds 
 ```
 mining.notify: [job_id, version, prevhash, merkleroot, saplingroot, ntime, bits, clean, extra]
 mining.set_target: 32-byte big-endian share target (no mining.set_difficulty)
-mining.submit: [user, job_id, ntime, extranonce2, extra]
+mining.submit: [user, job_id, ntime, extranonce2, solution]
 ```
 
-The hashed header is 140 bytes plus the pool's trailing payload:
+The hashed blob is the full serialized header plus solution:
 
 ```
-version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) extra
+version(4) prevhash(32) merkle(32) sapling(32) ntime(4) bits(4) nonce(32) fd4005 solution(1344)
 ```
 
-All hashes and the numeric fields already arrive in header byte order, and the 32-byte nonce is `extranonce1` (4 bytes, from subscribe) followed by `extranonce2` (28 bytes, swept by the miner), so the job's counter sits at offset 112 and a job covers 2^32 hashes. Shares are compared against the target as a little-endian 256-bit number, which is why the miner only weighs the top 64 bits of the digest. Unlike CryptoNote pools there is no blob with a variable nonce offset, and unlike plain Bitcoin Stratum the difficulty factor is 1. `-type benchmark -algo verushash` reports roughly 6000 H/s per thread here, so this is a correctness-first implementation rather than a competitive one.
+For the current V2_3 PBaaS jobs (`mining.notify` `extra` is the daemon's 1344-byte solution with trailing zeroes trimmed; observed 281 bytes on `pool.verus.io:9999`), the miner pads `extra` back to 1344 bytes, writes the pool `extranonce1` into the reserved 15-byte tail (solution bytes 1329-1332) and sweeps a 4-byte little-endian counter at solution bytes 1333-1336, so the job counter sits at blob offset 1476 and covers 2^32 hashes. `mining.submit` sends the full `fd4005` + 1344-byte solution as 2694 hex characters; the pool reconstructs the header itself (the daemon nonce is not sent to miners) and requires `extranonce1` in the last 15 bytes. For V2_3 with PBaaS headers the daemon/pool hashes a canonical copy with non-canonical header fields (prevhash, merkle root, sapling root, bits, nonce) and the descriptor MMR roots cleared while keeping version, time, the PBaaS headers and the solution tail; `verusHash` performs that clearing automatically when the blob is a 140+3+1344 serialized block. Older V2_2 pool jobs (solution version <= 6) keep the original 140-byte header + `extra` layout with the counter at offset 112.
 
-Caveat: block hashing was checked against Verus mainnet block 2000000 (from explorer.verus.io `/api/rawblock`). Hashing the 140-byte header followed by `nSolution` as a CompactSize-prefixed vector (`fd 40 05` + 1344 bytes) reproduces the block hash and meets its target, while the back-to-back form does not (see `hash/verus_realblock_test.go`). Current mainnet solutions carry descriptor version 9, which makes the daemon select VerusHash V2_3; this package implements V2_2, which matches that block and the pool-era solutions. The pool path still hashes the header plus the pool's trailing `extra` back to back, and pool.verus.io's `extra` is currently 281 bytes with descriptor version 9; share acceptance on the live pool has not been observed yet, so treat pool mining of `verushash` as unverified.
+All hashes and the numeric fields already arrive in header byte order. Shares are compared against the target as a little-endian 256-bit number, which is why the miner only weighs the top 64 bits of the digest. `-type benchmark -algo verushash` reports about 6000 H/s per thread on the CPU; with the `cuda` build and `-gpu`, VerusHash runs on the GPU in batches (both V2_2 and V2_3) and is bit-identical to the CPU path (about 665,000 H/s on a GTX 1070 with the embedded compute_61 PTX).
+
+Verification: mainnet block 2000000 (descriptor version 6, V2_2) and mainnet block 4382500 (descriptor version 9, V2_3 with three PBaaS headers, display hash `000000000006209d7ad26f730eb8f1bc58c3b3f7c53e04486803b71af7f668f8`, bits `0x1b23d59b`) reproduce the block hash and meet their targets in `hash/verus_realblock_test.go`. A live `-tags cuda` run against `pool.verus.io:9999` on 2026-12-28 (locally generated test address, not stored in the repository, share target `0000004000000000...`) had 2/2 shares accepted with 0 failures at about 598-619 kH/s; the pool's low-difficulty rejection for a deliberately non-matching solution reported 0.0002114350809988354 while the local digest gave 0.000211, confirming the pool and local hash agree.
 
 ### Solo mining (Monero daemon)
 
@@ -191,7 +193,7 @@ docker run --name go-cpuminer -d --restart=always esrrhs/go-cpuminer ./go-cpumin
 
 A job has to fit the fixed buffers, otherwise it is dropped instead of being hashed:
 
-- **Blob**: 76 bytes for CryptoNote/RandomX/Argon2/AstroBWT jobs (4 nonce bytes at offset 39), 80-byte Bitcoin header (nonce at 76), 40 bytes for KawPow (32-byte header hash plus 8-byte nonce at offset 32), 140-byte Verus header plus the pool's trailing payload (4 nonce bytes at offset 112 of a 32-byte nonce). Hard cap `kMaxBlobSize = 4096` bytes; longer jobs are dropped.
+- **Blob**: 76 bytes for CryptoNote/RandomX/Argon2/AstroBWT jobs (4 nonce bytes at offset 39), 80-byte Bitcoin header (nonce at 76), 40 bytes for KawPow (32-byte header hash plus 8-byte nonce at offset 32), 1487-byte Verus V2_3 blob (140-byte header + `fd4005` + 1344-byte solution, 4 nonce bytes at offset 1476 in the reserved solution tail) or the legacy 140-byte header plus `extra` with the nonce at offset 112 for V2_2 jobs. Hard cap `kMaxBlobSize = 4096` bytes; longer jobs are dropped.
 - **Seed**: exactly 32 bytes for the RandomX family (`kMaxSeedSize = 32`); a RandomX job without a valid `seed_hash` is dropped.
 - **Nonce**: 4 bytes everywhere except KawPow (8 bytes). A job can override the nonce offset (the WrkzCoin layout uses 73), and the NiceHash CryptoNote extension masks the sequence to 3 bytes.
 - **Target**: 4-byte little-endian difficulty target, 8-byte raw target, or 32-byte target (KawPow and Verus); only the top 64 bits of the hash are compared.
@@ -237,6 +239,8 @@ Measured on 2026-12-20 on the same i7-6700K, one process per algorithm, one warm
 | `rx/sfx` | 193.9 | Safex Cash; no active public pool |
 | `rx/keva` | 221.6 | Keva; no active public pool |
 
+With `-tags cuda` all five variants also run on the GPU in full-memory mode (dataset in VRAM, bit-exact with the CPU). The kernel keeps each thread's register file in shared memory, transposes the compiled programs across the batch for coalesced instruction fetches, hoists the single possible scratchpad load per VM instruction out of the opcode switch, prefetches the next instruction, and rounds the batch down to a multiple of 32 within the 480 MiB VRAM margin and the resident capacity (5280 for `rx/arq`, 4608 for `rx/wow`/`rx/keva`, 2304 for `rx/0`/`rx/sfx` on an 8 GB card). Measured on the test GTX 1070 (embedded PTX, P0 boost about 2.0 GHz, clean GPU, 2026-12-28): `rx/arq` 1217.6 H/s, `rx/wow` 267.1 H/s, `rx/keva` 262.8 H/s, `rx/sfx` 170.1 H/s and `rx/0` 172.0 H/s, i.e. 0.88-1.50x of the single-thread CPU numbers above (about 1.6x faster than the previous kernel for `rx/0`); it remains a latency-bound single-thread-per-hash interpreter, so treat it as a companion to the CPU rather than a large speedup.
+
 #### CryptoNight (classic)
 
 | Algorithm | H/s | Notes |
@@ -256,7 +260,7 @@ Measured on 2026-12-20 on the same i7-6700K, one process per algorithm, one warm
 | `cn-lite/1` | 47.8 | Kryptokrona consensus algorithm |
 | `cn-heavy/0` | 9.5 | no live pool |
 | `cn-heavy/tube` | 9.4 | no live pool |
-| `cn-heavy/xhv` | 10.2 | Haven; live pool at blo.pool-pay.com:3393 |
+| `cn-heavy/xhv` | 10.2 | Haven; live pool at blo.pool-pay.com:3393; GPU share accepted 2026-12-27 |
 | `cn-pico` | 222.9 | no live pool |
 | `cn-pico/tlo` | 214.5 | no live pool |
 
@@ -265,8 +269,8 @@ Measured on 2026-12-20 on the same i7-6700K, one process per algorithm, one warm
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
 | `cn/ccx` | 13.1 | old Conceal hash; no live pool; GPU with `-tags cuda` |
-| `cn/gpu` | 0.25 | Conceal and Ryo; live pool verified 2026-12-20; GPU with `-tags cuda` |
-| `cn/upx2` | 321.7 | uPlexa and WrkzCoin |
+| `cn/gpu` | 0.25 | Conceal and Ryo; live pool verified 2026-12-20; GPU share accepted 2026-12-27; GPU with `-tags cuda` |
+| `cn/upx2` | 321.7 | uPlexa and WrkzCoin; GPU share accepted 2026-12-27 |
 | `cn/gr-dark` | 67.2 | GhostRider round only, not a pool algorithm |
 | `cn/gr-dark-lite` | 73.0 | GhostRider round only, not a pool algorithm |
 | `cn/gr-fast` | 16.9 | GhostRider round only, not a pool algorithm |
@@ -274,7 +278,9 @@ Measured on 2026-12-20 on the same i7-6700K, one process per algorithm, one warm
 | `cn/gr-turtle` | 157.2 | GhostRider round only, not a pool algorithm |
 | `cn/gr-turtle-lite` | 163.6 | GhostRider round only, not a pool algorithm |
 
-With `-tags cuda`, `cn/gpu` and `cn/ccx` hash on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps a 2 MiB scratchpad in VRAM; the batch size is chosen from free VRAM (2048 hashes, 4 GiB, on an 8 GB card). Measured on a GTX 1070 (8 GB, compute 6.1, batch 2048): `cn/ccx` about 450 H/s and `cn/gpu` about 87 H/s, against 13.1 and 0.25 H/s on one CPU thread. If VRAM is too low or a kernel fails, the miner logs the reason once and falls back to the CPU.
+With `-tags cuda`, every CryptoNight algorithm (`cn/gpu`, `cn/ccx`, `cn/upx2`, the 18 classic variants and the six `cn/gr-*` rounds) hashes on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps one scratchpad in VRAM sized by the variant (2 MiB for standard CryptoNight, 1 MiB for lite, 4 MiB for heavy, 256-512 KiB for pico and `cn/gr-*`); the batch size is chosen from free VRAM (with a 1 GiB margin), the resident thread limit and SM balance, so an 8 GB GTX 1070 runs 2880 hashes per launch for 2 MiB variants, 3840 for 1 MiB and smaller scratchpads, and 1536 for 4 MiB `cn-heavy/*`. The `cn/gpu` kernel loops over the 16 main-loop groups in a compact code path (230 registers, 9280 bytes of static shared memory, 400-byte stack), and the generic kernel is a direct port of gohome's CryptoNight implementations, covering variant 1/2 tweaks, heavy init and implode, the reversed shuffle, rto/xhv tweaks and the height-dependent `cn/r` random math program. Measured on a GTX 1070 (8 GB, compute 6.1, NVRTC, GPU boost about 2.0 GHz, 2026-12-27 targeted per-algorithm benchmark): `cn/ccx` 1007.2 H/s (CPU 13.1 H/s, 76.9x) and `cn/gpu` 400.1 H/s (CPU 0.25 H/s, 1600x); the 18 classic variants reach 14.8-69.0x the CPU (`cn/0` 576.2, `cn/r` 199.8, `cn/fast` 1036.6, `cn-lite/0` 1174.6, `cn-heavy/0` 523.2, `cn-pico` 3305 H/s), `cn/upx2` reaches 11,884 H/s (36.9x), and the six `cn/gr-*` rounds reach 1039-4640 H/s (28.4-61.5x), 1.06-2.30x faster than the previous kernel and batch selection; the full per-algorithm table is at the end of this section. If VRAM is too low or a kernel fails, the miner logs the reason once and falls back to the CPU.
+
+Live pool check on 2026-12-27 with a `-tags cuda` build (GTX 1070, NVRTC, locally generated test addresses that are not stored in the repository): `blo.pool-pay.com:3393` (`cn-heavy/xhv`, diff 5000) 3/3 shares accepted at 486.4 H/s; `conceal.pool-pay.com:5200` (`cn/gpu`, diff 5000) 5/5 accepted at 240-288 H/s; `upx.pool-pay.com:3483` (`cn/upx2`, diff 5000-10000) 41 accepted plus 3 `Job expired` in-flight shares at job rotation, where 3 consecutive rejects made failover drop and redial the pool; `ryo.pool-pay.com:5900` (`cn/gpu`) accepted login and jobs; `pool.supportxmr.com:3333` (`rx/0`, diff 75000) accepted login and jobs, but its 30 s job rotation discards in-flight 19 s GPU batches, lowering the effective rate from the benchmarked 107 H/s to 34-68 H/s, with no share accepted in a 10-minute run (the pool closed the connection after about 5 minutes without shares and the miner reconnected automatically).
 
 #### Argon2
 
@@ -284,45 +290,49 @@ With `-tags cuda`, `cn/gpu` and `cn/ccx` hash on an NVIDIA GPU (`-gpu=false` dis
 | `argon2/chukwav2` | 206.5 | Chukwa v2 |
 | `argon2/wrkz` | 731.6 | WrkzCoin |
 
+With `-tags cuda`, all three Argon2 algorithms hash on an NVIDIA GPU (`-gpu=false` disables it). Each hash keeps its Argon2 memory blocks (256 KiB for `argon2/chukwa` and `argon2/chukwav2`, 1 MiB for `argon2/wrkz`) in VRAM; the batch size is chosen from free VRAM (4096 hashes for the 1 MiB variant, 8192 for the 256 KiB variants, at most about 4 GiB on an 8 GB card). The kernel is a direct port of x/crypto/argon2's Argon2id path (p = 1, version 0x13), including BLAKE2b for H0, block generation and key extraction, and matches the CPU hashes bit for bit. Measured on a GTX 1070 (2026-12-27): `argon2/chukwa` 4605.38 H/s (8.7x CPU), `argon2/chukwav2` 1633.27 H/s (7.9x) and `argon2/wrkz` 6961.19 H/s (9.5x).
+
 #### AstroBWT
 
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
 | `astrobwt` | 72.3 | DERO |
 
+With `-tags cuda`, `astrobwt` hashes on an NVIDIA GPU (`-gpu=false` disables it). One block of 256 threads handles one hash (`__launch_bounds__(256, 2)`): Salsa20 generation is parallel across the block, the sort is a 2-pass 10-bit bucket sort with per-warp low-10-bit grouping and insertion sort, and SHA3-256 uses a scalar-register Keccak in the block leader. The result matches the CPU vector bit for bit; each hash needs about 10.3 MiB of workspace, so the batch is at most 512 hashes on an 8 GB card. Measured on a GTX 1070 (clean GPU, 2026-12-28): 250.4 H/s against 72.3 H/s on one CPU thread (3.46x faster than CPU, up from 24.15 H/s).
+
 #### GhostRider
 
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
-| `gr` | 36.4 | Raptoreum; live pool pool.us.woolypooly.com:3110 |
+| `gr` | 36.4 | Raptoreum; live pool pool.us.woolypooly.com:3110; 1042.04 H/s with the CUDA backend in batches of 1024 (28.6x) |
 
 #### VerusHash
 
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
-| `verushash` | 6011.4 | Verus (VRSC); live pool pool.verus.io:9999 |
+| `verushash` | 6011.4 | Verus (VRSC); V2_2 and V2_3; live pool pool.verus.io:9999 (2/2 shares accepted 2026-12-28); 665,353 H/s with the CUDA backend (110.7x) |
 
 #### yespower
 
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
-| `yespower` | 24.9 | live pool verified |
-| `yespower-sugar` | 26.0 | Sugarchain |
-| `yespower-tide` | 91.4 | no live pool |
-| `yespower-r16` | 24.0 | no live pool |
-| `yespower-cryply` | 19.6 | no live pool |
-| `yespower-jagar` | 11.9 | no live pool |
-| `yespower-wavi` | 10.3 | no live pool |
-| `yespower-bsty` | 75.0 | no live pool |
+| `yespower` | 39.4 | live pool verified |
+| `yespower-sugar` | 42.2 | Sugarchain |
+| `yespower-tide` | 158.6 | no live pool |
+| `yespower-r16` | 41.4 | no live pool |
+| `yespower-cryply` | 60.0 | no live pool |
+| `yespower-jagar` | 40.0 | no live pool |
+| `yespower-wavi` | 30.9 | no live pool |
+| `yespower-bsty` | 229.6 | no live pool |
 
 #### yescrypt
 
 | Algorithm | H/s | Notes |
 | --- | ---: | --- |
-| `yescrypt` | 65.6 | Bitcoin Stratum, 65536x difficulty scaling |
-| `yescryptr8` | 76.3 | Bitcoin Stratum, 65536x difficulty scaling |
-| `yescryptr16` | 17.6 | Fennec; live share accepted |
-| `yescryptr32` | 9.9 | Bitcoin Stratum, 65536x difficulty scaling |
+| `yescrypt` | 204.4 | Bitcoin Stratum, 65536x difficulty scaling |
+| `yescryptr8` | 222.9 | Bitcoin Stratum, 65536x difficulty scaling |
+| `yescryptr16` | 49.2 | Fennec; live share accepted |
+| `yescryptr32` | 26.4 | Bitcoin Stratum, 65536x difficulty scaling |
 
 #### KawPow
 
@@ -330,9 +340,67 @@ With `-tags cuda`, `cn/gpu` and `cn/ccx` hash on an NVIDIA GPU (`-gpu=false` dis
 | --- | ---: | --- |
 | `kawpow/rvn` | 48.4 | Ravencoin; CPU fallback, GPU algorithm |
 
-With `-tags cuda`, `kawpow/rvn`, `cn/gpu` and `cn/ccx` hash on an NVIDIA GPU instead (KawPow about 0.83 MH/s under desktop load and 1.25 MH/s idle on a GTX 1070 in epoch 0; CryptoNight numbers in the CryptoNight extensions section); see the Ravencoin section for requirements.
+With `-tags cuda`, `kawpow/rvn` and all CryptoNight variants (classic, `cn/gpu`, `cn/ccx`, `cn/upx2`, `cn/gr-*`) hash on an NVIDIA GPU instead (KawPow about 0.83 MH/s under desktop load and 1.24 MH/s on an idle GPU in epoch 0 on a GTX 1070, about 25,500x the CPU fallback; CryptoNight numbers in the CryptoNight sections); see the Ravencoin section for requirements. The same build also runs Argon2, AstroBWT, VerusHash, GhostRider, RandomX and all yespower/yescrypt variants on the GPU. In the 2026-12-28 clean-GPU benchmark on a GTX 1070 (embedded compute_61 PTX, GPU boost about 2.0 GHz): `verushash` 665,353 H/s (110.7x CPU), `astrobwt` 250.4 H/s (3.46x CPU), `gr` 1042.04 H/s (28.6x), `argon2/*` 7.9-9.5x, `yespower-tide` 894.4 H/s, `yescryptr8` 615.7 H/s, `yescrypt` 612.3 H/s, `yespower-bsty` 618.6 H/s, `yespower` 214.8 H/s, `yescryptr16` 175.7 H/s, `yespower-wavi` 131.5 H/s and `yespower-jagar` 118.0 H/s; the 12 yespower/yescrypt variants reach 8.1-13.2x the iteration-6 CPU baseline in the previous README (before the stage-30 AVX2 CPU kernel and the cleaner CPU measurements) and 2.7-5.6x the current CPU table above, with the largest GPU gain on the low-batch r=16/r=32 and version-0.5 variants (yespower-tide 894 H/s, yescryptr8/bsty 616-619 H/s). The five RandomX variants now reach 170-1218 H/s (0.88-1.50x of the CPU). Single hashes are slow because each thread walks its own S-box and V array in VRAM (GhostRider single hashes take about 0.67 s), so the GPU path relies on batching. GhostRider's NVRTC compile takes about 39 s the first time (3.5 MiB PTX); the embedded PTX fallback loads in about 1 s.
 
-`verushash` went from about 2730 H/s to over 6000 H/s once Haraka's AES round used T-tables. The memory-hard yescrypt/yespower variants are limited by scalar throughput: `pwxform` accounts for more than 70% of their time, so closing that gap needs SIMD.
+`verushash` went from about 2730 H/s to over 6000 H/s once Haraka's AES round used T-tables, and now supports V2_3 and the PBaaS pool solution format. On the CPU, the yescrypt/yespower 0.5 `pwxform` hot loop is implemented in AVX2 assembly on amd64 (runtime detected, pure Go fallback), which roughly doubled yescryptr16 to about 49 H/s (20.3 ms); yespower 1.0 and non-amd64 builds remain scalar.
+
+### CUDA GPU throughput (GTX 1070)
+
+Measured on 2026-12-28 with a `-tags cuda` build (`-type benchmark`, per-algorithm, embedded compute_61 PTX, GPU in P0 boost around 2.0 GHz, clean GPU, batch size chosen from free VRAM) on the same machine as the CPU tables above (i7-6700K, single thread). The CPU column repeats the single-thread numbers above (the yespower/yescrypt CPU rows were re-measured on the same clean host after the AVX2 pwxform change); the last column is GPU throughput divided by CPU throughput (below 1x means the GPU is slower). Run-to-run spread is about ±30%.
+
+| Algorithm | CPU H/s | GPU H/s | GPU/CPU |
+| --- | ---: | ---: | ---: |
+| `rx/0` | 171.7 | 172.0 | 1.00x |
+| `rx/wow` | 178.2 | 267.1 | 1.50x |
+| `rx/arq` | 1131.7 | 1217.6 | 1.08x |
+| `rx/sfx` | 193.9 | 170.1 | 0.88x |
+| `rx/keva` | 221.6 | 262.8 | 1.19x |
+| `cn/0` | 15.8 | 576.2 | 36.5x |
+| `cn/1` | 15.9 | 576.0 | 36.2x |
+| `cn/2` | 15.0 | 304.8 | 20.3x |
+| `cn/r` | 2.9 | 199.8 | 68.9x |
+| `cn/fast` | 30.9 | 1036.6 | 33.5x |
+| `cn/half` | 27.6 | 571.3 | 20.7x |
+| `cn/xao` | 9.1 | 304.6 | 33.5x |
+| `cn/rto` | 16.6 | 575.6 | 34.7x |
+| `cn/rwz` | 21.6 | 396.1 | 18.3x |
+| `cn/zls` | 20.5 | 396.3 | 19.3x |
+| `cn/double` | 7.6 | 156.2 | 20.6x |
+| `cn-lite/0` | 47.5 | 1174.6 | 24.7x |
+| `cn-lite/1` | 47.8 | 1175.4 | 24.6x |
+| `cn-heavy/0` | 9.5 | 523.2 | 55.1x |
+| `cn-heavy/tube` | 9.4 | 522.4 | 55.6x |
+| `cn-heavy/xhv` | 10.2 | 523.1 | 51.3x |
+| `cn-pico` | 222.9 | 3305.0 | 14.8x |
+| `cn-pico/tlo` | 214.5 | 3300.0 | 15.4x |
+| `cn/ccx` | 13.1 | 1007.2 | 76.9x |
+| `cn/gpu` | 0.25 | 400.1 | 1600x |
+| `cn/upx2` | 321.7 | 11884.4 | 36.9x |
+| `cn/gr-dark` | 67.2 | 2318.7 | 34.5x |
+| `cn/gr-dark-lite` | 73.0 | 2343.0 | 32.1x |
+| `cn/gr-fast` | 16.9 | 1038.7 | 61.5x |
+| `cn/gr-lite` | 28.0 | 1171.4 | 41.8x |
+| `cn/gr-turtle` | 157.2 | 4616.1 | 29.4x |
+| `cn/gr-turtle-lite` | 163.6 | 4640.4 | 28.4x |
+| `argon2/chukwa` | 531.3 | 4605.38 | 8.7x |
+| `argon2/chukwav2` | 206.5 | 1633.27 | 7.9x |
+| `argon2/wrkz` | 731.6 | 6961.19 | 9.5x |
+| `astrobwt` | 72.3 | 250.42 | 3.46x |
+| `gr` | 36.4 | 1042.04 | 28.6x |
+| `verushash` | 6011.4 | 665353.0 | 110.7x |
+| `yescrypt` | 204.4 | 612.28 | 3.0x |
+| `yescryptr8` | 222.9 | 615.65 | 2.8x |
+| `yescryptr16` | 49.2 | 175.66 | 3.6x |
+| `yescryptr32` | 26.4 | 130.91 | 5.0x |
+| `yespower` | 39.4 | 214.80 | 5.5x |
+| `yespower-sugar` | 42.2 | 215.42 | 5.1x |
+| `yespower-tide` | 158.6 | 894.43 | 5.6x |
+| `yespower-r16` | 41.4 | 215.66 | 5.2x |
+| `yespower-cryply` | 60.0 | 176.40 | 2.9x |
+| `yespower-jagar` | 40.0 | 118.02 | 3.0x |
+| `yespower-wavi` | 30.9 | 131.51 | 4.3x |
+| `yespower-bsty` | 229.6 | 618.63 | 2.7x |
+| `kawpow/rvn` | 48.4 | 1235613.67 | 25529x |
 
 ## References
 

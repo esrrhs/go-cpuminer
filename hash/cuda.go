@@ -281,6 +281,78 @@ int cuda_launch_cn(void *fn, unsigned int grid, unsigned int block,
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
 
+int cuda_launch_cn_variant(void *fn, unsigned int grid, unsigned int block,
+                           u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                           u32 count, u32 flags, u32 iterations, u32 mask,
+                           u32 memWords, u64 prog, u64 tables, u64 scratch,
+                           u64 outStates, int perSlot) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &flags, &iterations, &mask, &memWords, &prog,
+	                 &tables, &scratch, &outStates, &perSlot };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
+int cuda_launch_ghostrider_core(void *fn, unsigned int grid, unsigned int block,
+                                u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                                u32 count, int phase, u64 coreSel, u64 ring) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &phase, &coreSel, &ring };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
+int cuda_launch_randomx(void *fn, unsigned int grid, unsigned int block,
+                        unsigned int sharedBytes,
+                        u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                        u32 count, u64 dataset, u32 l1, u32 l2, u32 l3,
+                        u32 dsBase, u32 dsExtra, u32 progCount, u32 progIter,
+                        u32 progSize, int wow, u64 consts, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &dataset, &l1, &l2, &l3, &dsBase, &dsExtra,
+	                 &progCount, &progIter, &progSize, &wow,
+	                 &consts, &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, sharedBytes, NULL, args, NULL);
+}
+
+int cuda_launch_argon2(void *fn, unsigned int grid, unsigned int block,
+                       u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                       u32 count, u32 time, u32 memory, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &time, &memory, &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
+int cuda_launch_astrobwt(void *fn, unsigned int grid, unsigned int block,
+                         u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                         u32 count, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count, &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
+int cuda_launch_verushash(void *fn, unsigned int grid, unsigned int block,
+                          u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                          u32 count, int v23, u64 tables, u64 rc, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count, &v23,
+	                 &tables, &rc, &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
+int cuda_launch_yespower(void *fn, unsigned int grid, unsigned int block,
+                         u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
+                         u32 count, u64 pers, u32 persLen, int persFromInput,
+                         int version, u32 n, u32 r, u64 scratch, u64 out) {
+	cuda_ctx_set();
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	                 &pers, &persLen, &persFromInput, &version, &n, &r,
+	                 &scratch, &out };
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+}
+
 int cuda_ctx_sync(void) {
 	cuda_ctx_set();
 	return g_cu.cuCtxSynchronize();
@@ -303,12 +375,12 @@ int cuda_device_attr(int dev, int attr, int *out) {
 	return g_cu.cuDeviceGetAttribute(out, attr, d);
 }
 
-int cuda_occupancy(void *fn, int blockSize, int *blocks) {
+int cuda_occupancy(void *fn, int blockSize, int sharedBytes, int *blocks) {
 	if (!g_cu.cuOccupancyMaxActiveBlocksPerMultiprocessor) {
 		*blocks = 0;
 		return 0;
 	}
-	return g_cu.cuOccupancyMaxActiveBlocksPerMultiprocessor(blocks, fn, blockSize, 0);
+	return g_cu.cuOccupancyMaxActiveBlocksPerMultiprocessor(blocks, fn, blockSize, sharedBytes);
 }
 
 typedef int (*fn_nvrtcCreateProgram)(void **, const char *, const char *, int, const char **, const char **);
@@ -399,6 +471,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -409,7 +483,9 @@ import (
 	"time"
 	"unsafe"
 
+	randomx "git.gammaspectra.live/P2Pool/go-randomx/v5"
 	"github.com/esrrhs/gohome/loggo"
+	"golang.org/x/crypto/blake2b"
 )
 
 //go:embed kawpow_cuda.cu
@@ -424,12 +500,53 @@ var cnSource []byte
 //go:embed cn_cuda.ptx
 var cnPTX []byte
 
+//go:embed argon2_cuda.cu
+var argon2Source []byte
+
+//go:embed argon2_cuda.ptx
+var argon2PTX []byte
+
+//go:embed astrobwt_cuda.cu
+var astrobwtSource []byte
+
+//go:embed astrobwt_cuda.ptx
+var astrobwtPTX []byte
+
+//go:embed verushash_cuda.cu
+var verushashSource []byte
+
+//go:embed verushash_cuda.ptx
+var verushashPTX []byte
+
+//go:embed yespower_cuda.cu
+var yespowerSource []byte
+
+//go:embed yespower_cuda.ptx
+var yespowerPTX []byte
+
+//go:embed ghostrider_cuda.cu
+var ghostriderSource []byte
+
+//go:embed ghostrider_cuda.ptx
+var ghostriderPTX []byte
+
+//go:embed randomx_cuda.cu
+var randomxSource []byte
+
+//go:embed randomx_cuda.ptx
+var randomxPTX []byte
+
 var (
-	gpuMu        sync.Mutex
-	gpuState     *cudaState
-	gpuOn        atomic.Bool
-	gpuCNReadyOn atomic.Bool
-	gpuCNBatchN  atomic.Int32
+	gpuMu                sync.Mutex
+	gpuState             *cudaState
+	gpuOn                atomic.Bool
+	gpuCNReadyOn         atomic.Bool
+	gpuArgon2ReadyOn     atomic.Bool
+	gpuAstroBWTReadyOn   atomic.Bool
+	gpuVerusReadyOn      atomic.Bool
+	gpuYespowerReadyOn   atomic.Bool
+	gpuGhostRiderReadyOn atomic.Bool
+	gpuRandomXReadyOn    atomic.Bool
 )
 
 type cudaState struct {
@@ -467,23 +584,77 @@ type cudaState struct {
 	progNumber uint32
 	hasProgram bool
 
-	cnModule    unsafe.Pointer
-	fnCNGPU     unsafe.Pointer
-	fnCNCCX     unsafe.Pointer
-	cnSource    string
-	cnBatch     int
-	cnTablesPtr uint64
-	cnBlobPtr   uint64
-	cnScratch   uint64
-	cnStates    uint64
-	cnHost      []byte
-	cnFailed    bool
-	cnErr       error
+	cnModule      unsafe.Pointer
+	fnCNGPU       unsafe.Pointer
+	fnCNCCX       unsafe.Pointer
+	fnCNVariant   unsafe.Pointer
+	cnSource      string
+	cnBatch       int
+	cnTablesPtr   uint64
+	cnBlobPtr     uint64
+	cnRandProgPtr uint64
+	cnRandHeight  uint64
+	cnRandSet     bool
+	cnScratch     uint64
+	cnScratchCap  uint64
+	cnStates      uint64
+	cnStatesCap   int
+	cnHost        []byte
+	cnFailed      bool
+	cnErr         error
 
-	smCount    int
-	occBlocks  int
-	freeMiB    uint64
-	totalMiB   uint64
+	argon2Module unsafe.Pointer
+	fnArgon2     unsafe.Pointer
+	argon2Source string
+	argon2Failed bool
+	argon2Err    error
+
+	astroModule unsafe.Pointer
+	fnAstro     unsafe.Pointer
+	astroSource string
+	astroFailed bool
+	astroErr    error
+
+	verusModule unsafe.Pointer
+	fnVerus     unsafe.Pointer
+	verusSource string
+	verusTEPtr  uint64
+	verusRCPtr  uint64
+	verusFailed bool
+	verusErr    error
+
+	yespowerModule  unsafe.Pointer
+	fnYespower      unsafe.Pointer
+	yespowerSource  string
+	yespowerPersPtr uint64
+	yespowerFailed  bool
+	yespowerErr     error
+
+	grModule  unsafe.Pointer
+	fnGRCore  unsafe.Pointer
+	grSource  string
+	grRing    uint64
+	grRingCap int
+	grFailed  bool
+	grErr     error
+
+	rxModule       unsafe.Pointer
+	fnRX           unsafe.Pointer
+	rxSource       string
+	rxConstsPtr    uint64
+	rxFailed       bool
+	rxErr          error
+	rxKey          string
+	rxDatasetPtr   uint64
+	rxDatasetBytes uint64
+	rxPin          *rxEntry
+	rxOccBlocks    int
+	cnOccBlocks    int
+
+	smCount   int
+	occBlocks int
+	freeMiB   uint64
+	totalMiB  uint64
 }
 
 // GPUAvailable reports whether the CUDA backend is enabled and ready.
@@ -572,36 +743,108 @@ func cudaInit(device int) (*cudaState, error) {
 	st.totalMiB = uint64(totalMem) >> 20
 	st.smCount = st.deviceAttr(16)
 	var blocks C.int
-	if code := int(C.cuda_occupancy(st.fnHash, 256, &blocks)); code == 0 {
+	if code := int(C.cuda_occupancy(st.fnHash, 256, 0, &blocks)); code == 0 {
 		st.occBlocks = int(blocks)
 	}
-	if st.fnCNGPU != nil {
-		st.cnBatch = cnBatchForFree(st.freeMiB)
+	st.rxOccBlocks = rxOccupancyBlocks(st.deviceAttr(81), st.deviceAttr(82), st.deviceAttr(39), st.deviceAttr(106))
+	st.cnOccBlocks = cnOccupancyBlocks(st.deviceAttr(81), st.deviceAttr(82), st.deviceAttr(39), st.deviceAttr(106))
+	if st.fnCNGPU != nil || st.fnCNVariant != nil {
+		st.cnBatch = cnBatchForMem(st.freeMiB, 2<<20, st.smCount, st.cnOccBlocks)
 		if st.cnBatch > 0 {
-			gpuCNBatchN.Store(int32(st.cnBatch))
 			gpuCNReadyOn.Store(true)
 		}
 	}
+	gpuArgon2ReadyOn.Store(true)
+	gpuAstroBWTReadyOn.Store(true)
+	gpuVerusReadyOn.Store(true)
+	gpuYespowerReadyOn.Store(true)
+	gpuGhostRiderReadyOn.Store(true)
+	gpuRandomXReadyOn.Store(true)
 	loggo.Info("CUDA GPU ready: %s", st.info())
 	return st, nil
 }
 
-// cnBatchForFree picks the CryptoNight batch size (hashes per launch, each
-// with a 2 MiB scratchpad) that fits next to a 1 GiB safety margin. Powers of
-// two up to 4096 divide the 32768-nonce worker reserve block.
-func cnBatchForFree(freeMiB uint64) int {
-	for _, batch := range []int{4096, 2048, 1024, 512, 256} {
-		need := uint64(batch)*2 + 1024
-		if freeMiB >= need {
-			return batch
+// CryptoNight kernel launch geometry: 64-thread blocks, 9280 bytes of static
+// shared memory for the AES tables and at most 230 registers per thread
+// (rounded up to 240 for the occupancy estimate).
+const (
+	cnBlockThreads   = 64
+	cnSharedPerBlock = 9280
+	cnKernelRegs     = 240
+)
+
+// cnOccupancyBlocks estimates how many CryptoNight blocks fit on one SM from
+// the device limits. Shared memory holds the AES tables and registers limit
+// the GPU kernel to four blocks on compute 6.1.
+func cnOccupancyBlocks(sharedPerSM, regsPerSM, threadsPerSM, blocksPerSM int) int {
+	if sharedPerSM <= 0 || regsPerSM <= 0 || threadsPerSM <= 0 {
+		return 1
+	}
+	if blocksPerSM <= 0 {
+		blocksPerSM = 32
+	}
+	occ := sharedPerSM / cnSharedPerBlock
+	if v := regsPerSM / (cnKernelRegs * cnBlockThreads); v < occ {
+		occ = v
+	}
+	if v := threadsPerSM / cnBlockThreads; v < occ {
+		occ = v
+	}
+	if blocksPerSM < occ {
+		occ = blocksPerSM
+	}
+	if occ < 1 {
+		occ = 1
+	}
+	return occ
+}
+
+// cnBatchForMem picks the CryptoNight batch size (hashes per launch, each
+// with memBytes of scratchpad) that fits next to a 1 GiB safety margin and
+// the number of threads the kernel can keep resident.
+func cnBatchForMem(freeMiB uint64, memBytes int, smCount int, occBlocks int) int {
+	if memBytes <= 0 || freeMiB <= 1024 {
+		return 0
+	}
+	avail := (freeMiB - 1024) << 20
+	maxThreads := int(avail / uint64(memBytes))
+	if smCount > 0 && occBlocks > 0 {
+		if residentCap := occBlocks * smCount * cnBlockThreads; maxThreads > residentCap {
+			maxThreads = residentCap
 		}
 	}
-	return 0
+	if maxThreads > gpuBatchCount {
+		maxThreads = gpuBatchCount
+	}
+	blocks := maxThreads / cnBlockThreads
+	if blocks < 1 {
+		return 0
+	}
+	if smCount > 1 {
+		// More resident threads raise throughput, while extra blocks on the
+		// busiest SM slow every thread down. Compare the fullest grid with a
+		// grid balanced across SMs and keep the better modeled estimate.
+		best := blocks
+		if balanced := (blocks / smCount) * smCount; balanced > 0 && balanced != blocks {
+			if cnBatchScore(balanced, smCount) > cnBatchScore(blocks, smCount) {
+				best = balanced
+			}
+		}
+		blocks = best
+	}
+	return blocks * cnBlockThreads
+}
+
+// cnBatchScore models relative throughput for blocks resident on smCount SMs:
+// total threads divided by the per-thread slowdown on the busiest SM.
+func cnBatchScore(blocks, smCount int) float64 {
+	perSM := ((blocks + smCount - 1) / smCount) * cnBlockThreads
+	return float64(blocks) / math.Pow(float64(perSM), 0.3)
 }
 
 func (st *cudaState) info() string {
 	cn := "CN unavailable"
-	if st.fnCNGPU != nil && st.cnBatch > 0 {
+	if (st.fnCNGPU != nil || st.fnCNVariant != nil) && st.cnBatch > 0 {
 		cn = fmt.Sprintf("CN %s batch %d", st.cnSource, st.cnBatch)
 	}
 	return fmt.Sprintf("%s compute %d.%d, %d SMs, %d blocks/SM for kawpow_hash, %d MiB free of %d MiB, %s, %s",
@@ -726,6 +969,10 @@ func (st *cudaState) loadCNModule() error {
 	if err != nil {
 		return err
 	}
+	fnVariant, err := getFn("cn_variant_hash")
+	if err != nil {
+		return err
+	}
 	tab := cnBuildTables()
 	var tables C.ulonglong
 	if code := int(C.cuda_mem_alloc(&tables, C.ulonglong(len(tab)*4))); code != 0 {
@@ -740,10 +987,31 @@ func (st *cudaState) loadCNModule() error {
 		C.cuda_mem_free(tables)
 		return cudaErr("cuMemAlloc cn blob", code)
 	}
+	var randProg C.ulonglong
+	if code := int(C.cuda_mem_alloc(&randProg, C.ulonglong(2*(70+1)*4))); code != 0 {
+		C.cuda_mem_free(blob)
+		C.cuda_mem_free(tables)
+		return cudaErr("cuMemAlloc cn rand program", code)
+	}
 	st.fnCNGPU = fnGPU
 	st.fnCNCCX = fnCCX
+	st.fnCNVariant = fnVariant
+	occ := 0
+	for _, fn := range []unsafe.Pointer{fnGPU, fnCCX, fnVariant} {
+		var b C.int
+		if code := int(C.cuda_occupancy(fn, cnBlockThreads, 0, &b)); code == 0 && b > 0 {
+			if occ == 0 || int(b) < occ {
+				occ = int(b)
+			}
+		}
+	}
+	if occ > 0 {
+		st.cnOccBlocks = occ
+	}
+	st.cnBatch = cnBatchForMem(st.freeMiB, 2<<20, st.smCount, st.cnOccBlocks)
 	st.cnTablesPtr = uint64(tables)
 	st.cnBlobPtr = uint64(blob)
+	st.cnRandProgPtr = uint64(randProg)
 	return nil
 }
 
@@ -795,10 +1063,12 @@ func (st *cudaState) freeCN() {
 	if st.cnScratch != 0 {
 		C.cuda_mem_free(C.ulonglong(st.cnScratch))
 		st.cnScratch = 0
+		st.cnScratchCap = 0
 	}
 	if st.cnStates != 0 {
 		C.cuda_mem_free(C.ulonglong(st.cnStates))
 		st.cnStates = 0
+		st.cnStatesCap = 0
 	}
 	if st.cnTablesPtr != 0 {
 		C.cuda_mem_free(C.ulonglong(st.cnTablesPtr))
@@ -808,9 +1078,50 @@ func (st *cudaState) freeCN() {
 		C.cuda_mem_free(C.ulonglong(st.cnBlobPtr))
 		st.cnBlobPtr = 0
 	}
+	if st.cnRandProgPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnRandProgPtr))
+		st.cnRandProgPtr = 0
+	}
+	st.cnRandSet = false
 	st.cnHost = nil
+	if st.verusTEPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.verusTEPtr))
+		st.verusTEPtr = 0
+	}
+	if st.verusRCPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.verusRCPtr))
+		st.verusRCPtr = 0
+	}
+	if st.yespowerPersPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.yespowerPersPtr))
+		st.yespowerPersPtr = 0
+	}
+	if st.grRing != 0 {
+		C.cuda_mem_free(C.ulonglong(st.grRing))
+		st.grRing = 0
+		st.grRingCap = 0
+	}
+	if st.rxConstsPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.rxConstsPtr))
+		st.rxConstsPtr = 0
+	}
+	if st.rxDatasetPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.rxDatasetPtr))
+		st.rxDatasetPtr = 0
+	}
+	if st.rxPin != nil {
+		rxPool.release(st.rxPin)
+		st.rxPin = nil
+	}
+	st.rxKey = ""
+	st.rxDatasetBytes = 0
 	gpuCNReadyOn.Store(false)
-	gpuCNBatchN.Store(0)
+	gpuArgon2ReadyOn.Store(false)
+	gpuAstroBWTReadyOn.Store(false)
+	gpuVerusReadyOn.Store(false)
+	gpuYespowerReadyOn.Store(false)
+	gpuGhostRiderReadyOn.Store(false)
+	gpuRandomXReadyOn.Store(false)
 }
 
 func (st *cudaState) destroy() {
@@ -993,62 +1304,114 @@ func gpuKawPowBatch(blob []byte, height uint64, count int, out []byte) bool {
 
 func gpuCNReady() bool { return gpuCNReadyOn.Load() }
 
-func gpuCNBatch() int { return int(gpuCNBatchN.Load()) }
+// gpuCNBatchFor returns the nonce count per GPU batch for a CryptoNight
+// algorithm, sized so its scratchpads fit next to a 1 GiB safety margin.
+func gpuCNBatchFor(algo string) int {
+	if !gpuCNReadyOn.Load() {
+		return 0
+	}
+	p, ok := cnGPUParamsFor(algo)
+	if !ok {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	smCount := 0
+	occBlocks := 0
+	if st != nil {
+		freeMiB = st.freeMiB
+		smCount = st.smCount
+		occBlocks = st.cnOccBlocks
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return cnBatchForMem(freeMiB, p.memBytes, smCount, occBlocks)
+}
 
-func (st *cudaState) ensureCNBuffers() error {
-	if st.cnScratch != 0 && st.cnStates != 0 {
+// releaseScratch frees the shared scratchpad buffer.
+func (st *cudaState) releaseScratch() {
+	if st.cnScratch != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnScratch))
+		st.cnScratch = 0
+		st.cnScratchCap = 0
+	}
+}
+
+// ensureScratch makes sure the shared GPU scratchpad buffer holds at least
+// needBytes. CryptoNight, Argon2 and later kernels reuse it with their own
+// layouts, so switching algorithms does not keep several large buffers alive.
+func (st *cudaState) ensureScratch(needBytes uint64) error {
+	if st.cnScratch != 0 && st.cnScratchCap >= needBytes {
 		return nil
 	}
-	batch := st.cnBatch
-	if batch <= 0 {
-		return errors.New("CryptoNight CUDA batch size is zero")
-	}
-	scratchBytes := uint64(batch) * 2 << 20
-	stateBytes := uint64(batch) * 25 * 8
+	st.releaseScratch()
 	var free, total C.ulonglong
 	if code := int(C.cuda_mem_info(&free, &total)); code != 0 {
 		return cudaErr("cuMemGetInfo", code)
 	}
-	if uint64(free) < scratchBytes+stateBytes+(64<<20) {
-		return fmt.Errorf("need %d MiB for CN scratchpads (batch %d), free %d MiB",
-			(scratchBytes+stateBytes)>>20, batch, uint64(free)>>20)
+	if uint64(free) < needBytes+(64<<20) {
+		return fmt.Errorf("need %d MiB of GPU scratchpad, free %d MiB",
+			needBytes>>20, uint64(free)>>20)
 	}
-	var scratch, states C.ulonglong
-	if code := int(C.cuda_mem_alloc(&scratch, C.ulonglong(scratchBytes))); code != 0 {
-		return cudaErr("cuMemAlloc cn scratch", code)
-	}
-	if code := int(C.cuda_mem_alloc(&states, C.ulonglong(stateBytes))); code != 0 {
-		C.cuda_mem_free(scratch)
-		return cudaErr("cuMemAlloc cn states", code)
+	var scratch C.ulonglong
+	if code := int(C.cuda_mem_alloc(&scratch, C.ulonglong(needBytes))); code != 0 {
+		return cudaErr("cuMemAlloc scratch", code)
 	}
 	st.cnScratch = uint64(scratch)
-	st.cnStates = uint64(states)
-	st.cnHost = make([]byte, int(stateBytes))
-	loggo.Info("CUDA CryptoNight scratchpads ready: %d hashes, %d MiB", batch, scratchBytes>>20)
+	st.cnScratchCap = needBytes
 	return nil
 }
 
-func (st *cudaState) cnHashBatch(blob []byte, algo string, count int, nonceOffset int, out []byte) error {
+func (st *cudaState) ensureCNBuffers(memBytes, batch int) error {
+	if batch <= 0 {
+		return errors.New("CryptoNight CUDA batch size is zero")
+	}
+	needScratch := uint64(batch) * uint64(memBytes)
+	if st.cnStatesCap < batch || st.cnStates == 0 {
+		if st.cnStates != 0 {
+			C.cuda_mem_free(C.ulonglong(st.cnStates))
+			st.cnStates = 0
+			st.cnStatesCap = 0
+		}
+		const maxCNBatch = 4096
+		statesFor := batch
+		if statesFor < maxCNBatch {
+			statesFor = maxCNBatch
+		}
+		stateBytes := uint64(statesFor) * 25 * 8
+		var states C.ulonglong
+		if code := int(C.cuda_mem_alloc(&states, C.ulonglong(stateBytes))); code != 0 {
+			return cudaErr("cuMemAlloc cn states", code)
+		}
+		st.cnStates = uint64(states)
+		st.cnStatesCap = statesFor
+	}
+	if err := st.ensureScratch(needScratch); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (st *cudaState) cnHashBatch(blob []byte, algo string, height uint64, count int, nonceOffset int, out []byte) error {
 	if len(blob) == 0 || len(blob) > 4096 {
 		return fmt.Errorf("cn blob length %d out of range", len(blob))
 	}
-	var fn unsafe.Pointer
-	switch algo {
-	case cnGPUAlgo:
-		fn = st.fnCNGPU
-	case cnCCXAlgo:
-		fn = st.fnCNCCX
-	default:
+	p, generic := cnGPUParamsFor(algo)
+	if !generic {
 		return fmt.Errorf("no CUDA kernel for %s", algo)
 	}
-	if fn == nil {
-		return fmt.Errorf("CUDA kernel for %s not loaded", algo)
-	}
-	if count <= 0 || count > st.cnBatch {
-		return fmt.Errorf("cn batch %d out of range (max %d)", count, st.cnBatch)
+	batch := cnBatchForMem(st.freeMiB, p.memBytes, st.smCount, st.cnOccBlocks)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("cn batch %d out of range (max %d)", count, batch)
 	}
 	if len(out) < count*32 {
 		return fmt.Errorf("cn output buffer %d < %d", len(out), count*32)
+	}
+	if err := st.ensureCNBuffers(p.memBytes, count); err != nil {
+		return err
 	}
 	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
 		return cudaErr("cuMemcpyHtoD cn blob", code)
@@ -1064,11 +1427,46 @@ func (st *cudaState) cnHashBatch(blob []byte, algo string, count int, nonceOffse
 	}
 	const block = 64
 	grid := (count + block - 1) / block
-	if code := int(C.cuda_launch_cn(fn, C.uint(grid), C.uint(block),
-		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
-		C.uint(count), C.ulonglong(st.cnTablesPtr), C.ulonglong(st.cnScratch),
-		C.ulonglong(st.cnStates))); code != 0 {
-		return cudaErr("cuLaunchKernel "+algo, code)
+	isGeneric := algo != cnGPUAlgo && algo != cnCCXAlgo
+	var fn unsafe.Pointer
+	switch algo {
+	case cnGPUAlgo:
+		fn = st.fnCNGPU
+	case cnCCXAlgo:
+		fn = st.fnCNCCX
+	default:
+		fn = st.fnCNVariant
+	}
+	if fn == nil {
+		return fmt.Errorf("CUDA kernel for %s not loaded", algo)
+	}
+	if isGeneric {
+		progPtr := uint64(0)
+		if p.randMath {
+			if !st.cnRandSet || st.cnRandHeight != height {
+				prog := cnV4RandomMathInit(height)
+				if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnRandProgPtr), unsafe.Pointer(&prog[0]), C.ulonglong(len(prog)*4))); code != 0 {
+					return cudaErr("cuMemcpyHtoD cn rand program", code)
+				}
+				st.cnRandHeight = height
+				st.cnRandSet = true
+			}
+			progPtr = st.cnRandProgPtr
+		}
+		if code := int(C.cuda_launch_cn_variant(fn, C.uint(grid), C.uint(block),
+			C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+			C.uint(count), C.uint(p.flags()), C.uint(p.iterations), C.uint(p.maskBytes),
+			C.uint(p.memBytes/8), C.ulonglong(progPtr), C.ulonglong(st.cnTablesPtr),
+			C.ulonglong(st.cnScratch), C.ulonglong(st.cnStates), C.int(0))); code != 0 {
+			return cudaErr("cuLaunchKernel "+algo, code)
+		}
+	} else {
+		if code := int(C.cuda_launch_cn(fn, C.uint(grid), C.uint(block),
+			C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+			C.uint(count), C.ulonglong(st.cnTablesPtr), C.ulonglong(st.cnScratch),
+			C.ulonglong(st.cnStates))); code != 0 {
+			return cudaErr("cuLaunchKernel "+algo, code)
+		}
 	}
 	if code := int(C.cuda_ctx_sync()); code != 0 {
 		return cudaErr("cuCtxSynchronize "+algo, code)
@@ -1101,7 +1499,7 @@ func (st *cudaState) cnHashBatch(blob []byte, algo string, count int, nonceOffse
 	return nil
 }
 
-func gpuCNBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+func gpuCNBatchHash(blob []byte, algo string, height uint64, count int, nonceOffset int, out []byte) bool {
 	if !gpuOn.Load() || !gpuCNReadyOn.Load() {
 		return false
 	}
@@ -1111,18 +1509,1311 @@ func gpuCNBatchHash(blob []byte, algo string, count int, nonceOffset int, out []
 	if st == nil || st.cnFailed {
 		return false
 	}
-	if err := st.ensureCNBuffers(); err != nil {
+	if err := st.cnHashBatch(blob, algo, height, count, nonceOffset, out); err != nil {
 		st.cnFailed = true
 		st.cnErr = err
 		gpuCNReadyOn.Store(false)
-		gpuCNBatchN.Store(0)
 		loggo.Warn("CUDA CryptoNight disabled: %v (falling back to CPU)", err)
 		return false
 	}
-	if err := st.cnHashBatch(blob, algo, count, nonceOffset, out); err != nil {
-		st.cnFailed = true
-		st.cnErr = err
-		loggo.Warn("CUDA CryptoNight hash failed: %v (falling back to CPU)", err)
+	return true
+}
+
+func gpuArgon2Ready() bool { return gpuArgon2ReadyOn.Load() }
+
+func argon2BatchForMem(freeMiB uint64, memoryKiB uint32) int {
+	for _, batch := range []int{8192, 4096, 2048, 1024, 512, 256} {
+		needMiB := (uint64(batch)*uint64(memoryKiB) + 1023) >> 10
+		if freeMiB >= needMiB+1024 {
+			return batch
+		}
+	}
+	return 0
+}
+
+// gpuArgon2Batch returns the nonce count per GPU batch for an Argon2
+// algorithm, sized so its memory blocks fit next to a 1 GiB safety margin.
+func gpuArgon2Batch(algo string) int {
+	if !gpuArgon2ReadyOn.Load() {
+		return 0
+	}
+	p, ok := argon2Variants[algo]
+	if !ok {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return argon2BatchForMem(freeMiB, p.memory)
+}
+
+func (st *cudaState) loadArgon2Module() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, argon2Source, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA Argon2 NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = argon2PTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load Argon2 CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("argon2_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel argon2_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	st.argon2Module = module
+	st.fnArgon2 = fn
+	st.argon2Source = source
+	return nil
+}
+
+func (st *cudaState) argon2HashBatch(blob []byte, algo string, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("argon2 blob length %d out of range", len(blob))
+	}
+	p, ok := argon2Variants[algo]
+	if !ok {
+		return fmt.Errorf("no CUDA kernel for %s", algo)
+	}
+	batch := argon2BatchForMem(st.freeMiB, p.memory)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("argon2 batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("argon2 output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnArgon2 == nil {
+		if err := st.loadArgon2Module(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureScratch(uint64(count) * uint64(p.memory) * 1024); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD argon2 blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("argon2 nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	const block = 32
+	grid := (count + block - 1) / block
+	if code := int(C.cuda_launch_argon2(st.fnArgon2, C.uint(grid), C.uint(block),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.uint(p.time), C.uint(p.memory), C.ulonglong(st.cnScratch),
+		C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel argon2_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize argon2_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH argon2 out", code)
+	}
+	return nil
+}
+
+func gpuArgon2BatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuArgon2ReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.argon2Failed {
+		return false
+	}
+	if err := st.argon2HashBatch(blob, algo, count, nonceOffset, out); err != nil {
+		st.argon2Failed = true
+		st.argon2Err = err
+		gpuArgon2ReadyOn.Store(false)
+		loggo.Warn("CUDA Argon2 disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+func gpuAstroBWTReady() bool { return gpuAstroBWTReadyOn.Load() }
+
+// astrobwtScratchPerHash is AB_SCRATCH_BYTES from astrobwt_cuda.cu: the stage
+// buffer plus two index arrays for the largest possible stage 2.
+const astrobwtScratchPerHash = 10762752
+
+func astrobwtBatchForMem(freeMiB uint64) int {
+	for _, batch := range []int{512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
+		needMiB := (uint64(batch)*astrobwtScratchPerHash + (1 << 20) - 1) >> 20
+		if freeMiB >= needMiB+1024 {
+			return batch
+		}
+	}
+	return 0
+}
+
+func gpuAstroBWTBatch() int {
+	if !gpuAstroBWTReadyOn.Load() {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return astrobwtBatchForMem(freeMiB)
+}
+
+func (st *cudaState) loadAstroBWTModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, astrobwtSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA AstroBWT NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = astrobwtPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load AstroBWT CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("astrobwt_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel astrobwt_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	st.astroModule = module
+	st.fnAstro = fn
+	st.astroSource = source
+	return nil
+}
+
+func (st *cudaState) astroHashBatch(blob []byte, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("astrobwt blob length %d out of range", len(blob))
+	}
+	batch := astrobwtBatchForMem(st.freeMiB)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("astrobwt batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("astrobwt output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnAstro == nil {
+		if err := st.loadAstroBWTModule(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureScratch(uint64(count) * astrobwtScratchPerHash); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD astrobwt blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("astrobwt nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	if code := int(C.cuda_launch_astrobwt(st.fnAstro, C.uint(count), C.uint(256),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel astrobwt_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize astrobwt_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH astrobwt out", code)
+	}
+	return nil
+}
+
+func gpuAstroBWTBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuAstroBWTReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.astroFailed {
+		return false
+	}
+	if err := st.astroHashBatch(blob, count, nonceOffset, out); err != nil {
+		st.astroFailed = true
+		st.astroErr = err
+		gpuAstroBWTReadyOn.Store(false)
+		loggo.Warn("CUDA AstroBWT disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+// gpuVerusReady reports whether the VerusHash CUDA kernel can be used.
+func gpuVerusReady() bool { return gpuVerusReadyOn.Load() }
+
+// verusScratchPerHash is VH_SCRATCH_BYTES from verushash_cuda.cu: the 8832-byte
+// CLHash key plus 640 bytes of keyed Haraka round constants per hash.
+const verusScratchPerHash = 9472
+
+func verusBatchForMem(freeMiB uint64) int {
+	for _, batch := range []int{4096, 2048, 1024, 512, 256} {
+		needMiB := (uint64(batch)*verusScratchPerHash + (1 << 20) - 1) >> 20
+		if freeMiB >= needMiB+1024 {
+			return batch
+		}
+	}
+	return 0
+}
+
+// gpuVerusBatch returns the nonce count per GPU batch for VerusHash, sized so
+// the per-hash key workspaces fit next to a 1 GiB safety margin.
+func gpuVerusBatch() int {
+	if !gpuVerusReadyOn.Load() {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return verusBatchForMem(freeMiB)
+}
+
+func (st *cudaState) loadVerusModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, verushashSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA VerusHash NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = verushashPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load VerusHash CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("verushash_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel verushash_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	tab := cnBuildTables()[:1024]
+	var te C.ulonglong
+	if code := int(C.cuda_mem_alloc(&te, C.ulonglong(len(tab)*4))); code != 0 {
+		return cudaErr("cuMemAlloc verushash tables", code)
+	}
+	if code := int(C.cuda_memcpy_htod(te, unsafe.Pointer(&tab[0]), C.ulonglong(len(tab)*4))); code != 0 {
+		C.cuda_mem_free(te)
+		return cudaErr("cuMemcpyHtoD verushash tables", code)
+	}
+	rc := make([]byte, 0, len(harakaRC)*16)
+	for i := range harakaRC {
+		rc = append(rc, harakaRC[i][:]...)
+	}
+	var rcp C.ulonglong
+	if code := int(C.cuda_mem_alloc(&rcp, C.ulonglong(len(rc)))); code != 0 {
+		C.cuda_mem_free(te)
+		return cudaErr("cuMemAlloc verushash rc", code)
+	}
+	if code := int(C.cuda_memcpy_htod(rcp, unsafe.Pointer(&rc[0]), C.ulonglong(len(rc)))); code != 0 {
+		C.cuda_mem_free(te)
+		C.cuda_mem_free(rcp)
+		return cudaErr("cuMemcpyHtoD verushash rc", code)
+	}
+	st.verusModule = module
+	st.fnVerus = fn
+	st.verusSource = source
+	st.verusTEPtr = uint64(te)
+	st.verusRCPtr = uint64(rcp)
+	return nil
+}
+
+func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, v23 bool, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("verushash blob length %d out of range", len(blob))
+	}
+	batch := verusBatchForMem(st.freeMiB)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("verushash batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("verushash output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnVerus == nil {
+		if err := st.loadVerusModule(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureScratch(uint64(count) * verusScratchPerHash); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD verushash blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("verushash nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	const block = 64
+	grid := (count + block - 1) / block
+	v23i := 0
+	if v23 {
+		v23i = 1
+	}
+	if code := int(C.cuda_launch_verushash(st.fnVerus, C.uint(grid), C.uint(block),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.int(v23i), C.ulonglong(st.verusTEPtr), C.ulonglong(st.verusRCPtr),
+		C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel verushash_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize verushash_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH verushash out", code)
+	}
+	return nil
+}
+
+func gpuVerusBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuVerusReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.verusFailed {
+		return false
+	}
+	prepared, v23 := verusPrepareBlob(blob)
+	if err := st.verusHashBatch(prepared, count, nonceOffset, v23, out); err != nil {
+		st.verusFailed = true
+		st.verusErr = err
+		gpuVerusReadyOn.Store(false)
+		loggo.Warn("CUDA VerusHash disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+// gpuYespowerReady reports whether the yespower/yescrypt CUDA kernel can be used.
+func gpuYespowerReady() bool { return gpuYespowerReadyOn.Load() }
+
+// yespowerScratchBytes is the per-hash workspace of yespower_hash: the S-box
+// slices, the b and x blocks (128*r bytes each) and the N*r*128-byte V array.
+func yespowerScratchBytes(v yespowerVariant) uint64 {
+	sliceBytes := uint64(1024) * 4
+	slices := 2
+	if v.version != yespower05 {
+		sliceBytes = uint64(8192) * 4
+		slices = 3
+	}
+	bBytes := uint64(128) * uint64(v.r)
+	return uint64(slices)*sliceBytes + 2*bBytes + uint64(v.n)*bBytes
+}
+
+func yespowerBatchForMem(freeMiB uint64, v yespowerVariant) int {
+	perHash := yespowerScratchBytes(v)
+	if perHash == 0 {
+		return 0
+	}
+	const marginMiB = uint64(1024)
+	if freeMiB <= marginMiB {
+		return 0
+	}
+	avail := (freeMiB - marginMiB) << 20
+	batch := avail / perHash
+	if batch > 4096 {
+		batch = 4096
+	}
+	return int(batch)
+}
+
+// gpuYespowerBatch returns the nonce count per GPU batch for a yespower or
+// yescrypt variant, sized so its per-hash workspaces fit next to a 1.5 GiB
+// safety margin.
+func gpuYespowerBatch(algo string) int {
+	if !gpuYespowerReadyOn.Load() {
+		return 0
+	}
+	v, ok := yespowerVariants[algo]
+	if !ok {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return yespowerBatchForMem(freeMiB, v)
+}
+
+func (st *cudaState) loadYespowerModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, yespowerSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA yespower NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = yespowerPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load yespower CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("yespower_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel yespower_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	var pers C.ulonglong
+	if code := int(C.cuda_mem_alloc(&pers, C.ulonglong(256))); code != 0 {
+		return cudaErr("cuMemAlloc yespower pers", code)
+	}
+	st.yespowerModule = module
+	st.fnYespower = fn
+	st.yespowerSource = source
+	st.yespowerPersPtr = uint64(pers)
+	return nil
+}
+
+func (st *cudaState) yespowerHashBatch(blob []byte, algo string, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("yespower blob length %d out of range", len(blob))
+	}
+	v, ok := yespowerVariants[algo]
+	if !ok {
+		return fmt.Errorf("no CUDA kernel for %s", algo)
+	}
+	batch := yespowerBatchForMem(st.freeMiB, v)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("yespower batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("yespower output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnYespower == nil {
+		if err := st.loadYespowerModule(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureScratch(uint64(count) * yespowerScratchBytes(v)); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD yespower blob", code)
+	}
+	if len(v.pers) > 0 {
+		if code := int(C.cuda_memcpy_htod(C.ulonglong(st.yespowerPersPtr), unsafe.Pointer(&v.pers[0]), C.ulonglong(len(v.pers)))); code != 0 {
+			return cudaErr("cuMemcpyHtoD yespower pers", code)
+		}
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("yespower nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	persFromInput := 0
+	if v.persFromInput {
+		persFromInput = 1
+	}
+	block := 32
+	if count < 480 {
+		block = 16
+	}
+	grid := (count + block - 1) / block
+	if code := int(C.cuda_launch_yespower(st.fnYespower, C.uint(grid), C.uint(block),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.ulonglong(st.yespowerPersPtr), C.uint(len(v.pers)),
+		C.int(persFromInput), C.int(v.version), C.uint(v.n), C.uint(v.r),
+		C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel yespower_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize yespower_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH yespower out", code)
+	}
+	return nil
+}
+
+func gpuYespowerBatchHash(blob []byte, algo string, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuYespowerReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.yespowerFailed {
+		return false
+	}
+	if err := st.yespowerHashBatch(blob, algo, count, nonceOffset, out); err != nil {
+		st.yespowerFailed = true
+		st.yespowerErr = err
+		gpuYespowerReadyOn.Store(false)
+		loggo.Warn("CUDA yespower disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+// gpuGhostRiderReady reports whether the GhostRider CUDA kernels can be used.
+func gpuGhostRiderReady() bool { return gpuGhostRiderReadyOn.Load() }
+
+// grCNMemBytes is the largest GhostRider CryptoNight scratchpad (cn/gr-fast).
+const grCNMemBytes = 2 << 20
+
+func ghostriderBatchForMem(freeMiB uint64) int {
+	for _, batch := range []int{1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
+		needMiB := uint64(batch) * uint64(grCNMemBytes>>20)
+		if freeMiB >= needMiB+1024 {
+			return batch
+		}
+	}
+	return 0
+}
+
+// gpuGhostRiderBatch returns the nonce count per GPU batch for GhostRider,
+// sized for the largest CryptoNight scratchpad plus the ring buffer.
+func gpuGhostRiderBatch() int {
+	if !gpuGhostRiderReadyOn.Load() {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	if st != nil {
+		freeMiB = st.freeMiB
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	return ghostriderBatchForMem(freeMiB)
+}
+
+func (st *cudaState) loadGhostRiderModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, ghostriderSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA GhostRider NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = ghostriderPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load GhostRider CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("ghostrider_core")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel ghostrider_core: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	st.grModule = module
+	st.fnGRCore = fn
+	st.grSource = source
+	return nil
+}
+
+// cnPerSlotRound runs one GhostRider CryptoNight round over count separate
+// 64-byte inputs stored in ring[inSlot] and writes the 32-byte results (zero
+// padded to 64 bytes) into ring[outSlot].
+func (st *cudaState) cnPerSlotRound(ring uint64, inSlot, outSlot int, algo string, count int) error {
+	p, generic := cnGPUParamsFor(algo)
+	if !generic || st.fnCNVariant == nil {
+		return fmt.Errorf("CUDA kernel for %s not loaded", algo)
+	}
+	const block = 64
+	grid := (count + block - 1) / block
+	blobPtr := ring + uint64(inSlot)*uint64(count)*64
+	if code := int(C.cuda_launch_cn_variant(st.fnCNVariant, C.uint(grid), C.uint(block),
+		C.ulonglong(blobPtr), C.uint(64), C.int(-1), C.uint(0),
+		C.uint(count), C.uint(p.flags()), C.uint(p.iterations), C.uint(p.maskBytes),
+		C.uint(p.memBytes/8), C.ulonglong(0), C.ulonglong(st.cnTablesPtr),
+		C.ulonglong(st.cnScratch), C.ulonglong(st.cnStates), C.int(1))); code != 0 {
+		return cudaErr("cuLaunchKernel "+algo, code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize "+algo, code)
+	}
+	stateBytes := count * 25 * 8
+	if cap(st.cnHost) < stateBytes {
+		st.cnHost = make([]byte, stateBytes)
+	} else {
+		st.cnHost = st.cnHost[:stateBytes]
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&st.cnHost[0]), C.ulonglong(st.cnStates), C.ulonglong(stateBytes))); code != 0 {
+		return cudaErr("cuMemcpyDtoH cn states", code)
+	}
+	hostRing := make([]byte, count*64)
+	var state [25]uint64
+	for i := 0; i < count; i++ {
+		raw := st.cnHost[i*200 : (i+1)*200]
+		for j := 0; j < 25; j++ {
+			state[j] = binary.LittleEndian.Uint64(raw[j*8:])
+		}
+		sum := cnFinalHash(&state)
+		copy(hostRing[i*64:i*64+32], sum)
+	}
+	dst := ring + uint64(outSlot)*uint64(count)*64
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(dst), unsafe.Pointer(&hostRing[0]), C.ulonglong(len(hostRing)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD gr ring", code)
+	}
+	return nil
+}
+
+func (st *cudaState) ghostriderHashBatch(blob []byte, count int, nonceOffset int, out []byte) error {
+	if len(blob) != 80 {
+		return fmt.Errorf("ghostrider blob length %d != 80", len(blob))
+	}
+	batch := ghostriderBatchForMem(st.freeMiB)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("ghostrider batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("ghostrider output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnGRCore == nil {
+		if err := st.loadGhostRiderModule(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureCNBuffers(grCNMemBytes, count); err != nil {
+		return err
+	}
+	if st.fnCNVariant == nil {
+		return errors.New("CUDA CryptoNight variant kernel not loaded")
+	}
+	if st.grRingCap < count {
+		if st.grRing != 0 {
+			C.cuda_mem_free(C.ulonglong(st.grRing))
+			st.grRing = 0
+			st.grRingCap = 0
+		}
+		var ring C.ulonglong
+		if code := int(C.cuda_mem_alloc(&ring, C.ulonglong(count*18*64))); code != 0 {
+			return cudaErr("cuMemAlloc gr ring", code)
+		}
+		st.grRing = uint64(ring)
+		st.grRingCap = count
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(80))); code != 0 {
+		return cudaErr("cuMemcpyHtoD gr blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("ghostrider nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	cnSel, coreSel := grSelect(blob[4:36])
+	var corePacked uint64
+	for i := 0; i < 15; i++ {
+		corePacked |= uint64(coreSel[i]) << uint(4*i)
+	}
+	launchCore := func(phase int) error {
+		const block = 64
+		grid := (count + block - 1) / block
+		if code := int(C.cuda_launch_ghostrider_core(st.fnGRCore, C.uint(grid), C.uint(block),
+			C.ulonglong(st.cnBlobPtr), C.uint(80), C.int(cOff), C.uint(nonceBase),
+			C.uint(count), C.int(phase), C.ulonglong(corePacked), C.ulonglong(st.grRing))); code != 0 {
+			return cudaErr("cuLaunchKernel ghostrider_core", code)
+		}
+		return nil
+	}
+	if err := launchCore(0); err != nil {
+		return err
+	}
+	if err := st.cnPerSlotRound(st.grRing, 4, 5, grCNAlgos[cnSel[0]], count); err != nil {
+		return err
+	}
+	if err := launchCore(1); err != nil {
+		return err
+	}
+	if err := st.cnPerSlotRound(st.grRing, 10, 11, grCNAlgos[cnSel[1]], count); err != nil {
+		return err
+	}
+	if err := launchCore(2); err != nil {
+		return err
+	}
+	if err := st.cnPerSlotRound(st.grRing, 16, 17, grCNAlgos[cnSel[2]], count); err != nil {
+		return err
+	}
+	final := make([]byte, count*64)
+	dst := st.grRing + uint64(17)*uint64(count)*64
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&final[0]), C.ulonglong(dst), C.ulonglong(len(final)))); code != 0 {
+		return cudaErr("cuMemcpyDtoH gr ring", code)
+	}
+	for i := 0; i < count; i++ {
+		copy(out[i*32:(i+1)*32], final[i*64:i*64+32])
+	}
+	return nil
+}
+
+func gpuGhostRiderBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuGhostRiderReadyOn.Load() {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.grFailed {
+		return false
+	}
+	if err := st.ghostriderHashBatch(blob, count, nonceOffset, out); err != nil {
+		st.grFailed = true
+		st.grErr = err
+		gpuGhostRiderReadyOn.Store(false)
+		loggo.Warn("CUDA GhostRider disabled: %v (falling back to CPU)", err)
+		return false
+	}
+	return true
+}
+
+// gpuRandomXReady reports whether the RandomX CUDA kernel can be used.
+func gpuRandomXReady() bool { return gpuRandomXReadyOn.Load() }
+
+// rxAESMul multiplies two GF(2) polynomials modulo the AES polynomial.
+func rxAESMul(b, c uint32) uint32 {
+	i, j := b, c
+	var s uint32
+	for k := uint32(1); k < 0x100 && j != 0; k <<= 1 {
+		if j&k != 0 {
+			s ^= i
+			j ^= k
+		}
+		i <<= 1
+		if i&0x100 != 0 {
+			i ^= 0x11b
+		}
+	}
+	return s
+}
+
+// rxAESLUTs builds the same encryption and decryption T-tables go-randomx's
+// soft AES uses.
+func rxAESLUTs() (enc, dec [1024]uint32) {
+	var sbox0, sbox1 [256]byte
+	var p, q uint8 = 1, 1
+	for {
+		if p&0x80 != 0 {
+			p ^= (p << 1) ^ 0x1b
+		} else {
+			p ^= p << 1
+		}
+		q ^= q << 1
+		q ^= q << 2
+		q ^= q << 4
+		if q&0x80 != 0 {
+			q ^= 0x09
+		}
+		xformed := q ^ bits.RotateLeft8(q, 1) ^ bits.RotateLeft8(q, 2) ^
+			bits.RotateLeft8(q, 3) ^ bits.RotateLeft8(q, 4)
+		sbox0[p] = xformed ^ 0x63
+		if p == 1 {
+			break
+		}
+	}
+	sbox0[0] = 0x63
+	for i, v := range sbox0 {
+		sbox1[v] = byte(i)
+	}
+	for i := 0; i < 256; i++ {
+		s := uint32(sbox0[i])
+		s2 := rxAESMul(s, 2)
+		s3 := rxAESMul(s, 3)
+		w := s2 | s<<8 | s<<16 | s3<<24
+		for j := 0; j < 4; j++ {
+			enc[j*256+i] = w
+			w = bits.RotateLeft32(w, 8)
+		}
+	}
+	for i := 0; i < 256; i++ {
+		s := uint32(sbox1[i])
+		s9 := rxAESMul(s, 0x9)
+		sb := rxAESMul(s, 0xb)
+		sd := rxAESMul(s, 0xd)
+		se := rxAESMul(s, 0xe)
+		w := se | s9<<8 | sd<<16 | sb<<24
+		for j := 0; j < 4; j++ {
+			dec[j*256+i] = w
+			w = bits.RotateLeft32(w, 8)
+		}
+	}
+	return enc, dec
+}
+
+func rxKey4x16(input string) [16]uint32 {
+	d := blake2b.Sum512([]byte(input))
+	var out [16]uint32
+	for i := range out {
+		out[i] = binary.LittleEndian.Uint32(d[i*4:])
+	}
+	return out
+}
+
+func rxKey2x16(input string) [8]uint32 {
+	d := blake2b.Sum256([]byte(input))
+	var out [8]uint32
+	for i := range out {
+		out[i] = binary.LittleEndian.Uint32(d[i*4:])
+	}
+	return out
+}
+
+func rxFreqIndex(freqs []randomx.VMProgramFrequency) []byte {
+	out := make([]byte, 256)
+	idx := 0
+	for _, e := range freqs {
+		for k := 0; k < int(e.Frequency); k++ {
+			if idx >= len(out) {
+				panic("randomx frequency table overflow")
+			}
+			out[idx] = byte(e.Op)
+			idx++
+		}
+	}
+	if idx != len(out) {
+		panic("randomx frequency table not filled")
+	}
+	return out
+}
+
+// rxBuildConsts lays out the read-only table blob uploaded once for the
+// RandomX CUDA kernel: AES LUTs, AES keys and the V1/WOW frequency tables.
+func rxBuildConsts() []byte {
+	const constsBytes = 9120
+	buf := make([]byte, constsBytes)
+	put := func(off int, v uint32) {
+		binary.LittleEndian.PutUint32(buf[off:], v)
+	}
+	enc, dec := rxAESLUTs()
+	for i := 0; i < 1024; i++ {
+		put(i*4, enc[i])
+		put((1024+i)*4, dec[i])
+	}
+	gen1 := rxKey4x16("RandomX AesGenerator1R keys")
+	hash1State := rxKey4x16("RandomX AesHash1R state")
+	hash1XKeys := rxKey2x16("RandomX AesHash1R xkeys")
+	gen4a := rxKey4x16("RandomX AesGenerator4R keys 0-3")
+	gen4b := rxKey4x16("RandomX AesGenerator4R keys 4-7")
+	gen4Old := rxKey4x16("RandomX AesGenerator4R keys")
+	for i := 0; i < 16; i++ {
+		put((2048+i)*4, gen1[i])
+		put((2064+i)*4, hash1State[i])
+	}
+	for i := 0; i < 8; i++ {
+		put((2080+i)*4, hash1XKeys[i])
+	}
+	for k := 0; k < 4; k++ {
+		for j := 0; j < 4; j++ {
+			put((2088+k*8+j)*4, gen4a[k*4+j])
+			put((2088+k*8+4+j)*4, gen4b[k*4+j])
+			put((2120+k*8+j)*4, gen4Old[k*4+j])
+			put((2120+k*8+4+j)*4, gen4Old[k*4+j])
+		}
+	}
+	copy(buf[8608:8864], rxFreqIndex(randomx.ProgramFrequencyV1))
+	copy(buf[8864:9120], rxFreqIndex(randomx.ProgramFrequencyWOW))
+	return buf
+}
+
+func rxSlotStride(l3, progSize uint32) uint64 {
+	return uint64(l3) + uint64(progSize)*16 + 2176
+}
+
+// rxDatasetMiB is the full RandomX dataset size (2 GiB base plus 33554368 bytes).
+const rxDatasetMiB = 2081
+
+// RandomX kernel launch geometry. Each thread keeps its 256-byte register file
+// in shared memory at a 264-byte stride, so a 32-thread block needs 8448 bytes
+// of dynamic shared memory.
+const (
+	rxBlockThreads   = 32
+	rxRegStride      = 264
+	rxSharedPerBlock = rxBlockThreads * rxRegStride
+	rxKernelRegs     = 128
+)
+
+// rxOccupancyBlocks estimates how many RandomX blocks fit on one SM from the
+// device limits. ptxas reports 128 registers and no static shared memory for
+// the kernel, so shared memory is normally the limiting factor.
+func rxOccupancyBlocks(sharedPerSM, regsPerSM, threadsPerSM, blocksPerSM int) int {
+	if sharedPerSM <= 0 || regsPerSM <= 0 || threadsPerSM <= 0 {
+		return 1
+	}
+	if blocksPerSM <= 0 {
+		blocksPerSM = 32
+	}
+	occ := sharedPerSM / rxSharedPerBlock
+	if v := regsPerSM / (rxKernelRegs * rxBlockThreads); v < occ {
+		occ = v
+	}
+	if v := threadsPerSM / rxBlockThreads; v < occ {
+		occ = v
+	}
+	if blocksPerSM < occ {
+		occ = blocksPerSM
+	}
+	if occ < 1 {
+		occ = 1
+	}
+	return occ
+}
+
+// rxBatchForMem picks the RandomX batch size that fits next to the full
+// dataset and a 480 MiB safety margin, capped by the number of threads the
+// kernel can keep resident on the GPU. The batch is rounded down to a multiple
+// of the 32-thread block so the worker's nonce reserve is filled completely.
+func rxBatchForMem(freeMiB uint64, slotStride uint64, residentCap int) int {
+	const marginMiB = 480
+	if slotStride == 0 || freeMiB <= rxDatasetMiB+marginMiB {
+		return 0
+	}
+	avail := (freeMiB - rxDatasetMiB - marginMiB) << 20
+	maxThreads := int(avail / slotStride)
+	if residentCap > 0 && maxThreads > residentCap {
+		maxThreads = residentCap
+	}
+	if maxThreads > gpuBatchCount {
+		maxThreads = gpuBatchCount
+	}
+	batch := maxThreads / rxBlockThreads * rxBlockThreads
+	if batch > gpuBatchCount {
+		batch = gpuBatchCount
+	}
+	return batch
+}
+
+// gpuRandomXBatch returns the nonce count per GPU batch for a RandomX
+// variant, sized so its scratchpads fit next to the 2 GiB dataset and all
+// threads stay resident.
+func gpuRandomXBatch(algo string) int {
+	if !gpuRandomXReadyOn.Load() {
+		return 0
+	}
+	cfg, ok := rxConfigs[algo]
+	if !ok {
+		return 0
+	}
+	gpuMu.Lock()
+	st := gpuState
+	var freeMiB uint64
+	residentCap := 0
+	if st != nil {
+		freeMiB = st.freeMiB
+		residentCap = st.rxOccBlocks * st.smCount * rxBlockThreads
+	}
+	gpuMu.Unlock()
+	if st == nil {
+		return 0
+	}
+	slotStride := rxSlotStride(uint32(cfg.ScratchpadL3), uint32(cfg.ProgramSize))
+	return rxBatchForMem(freeMiB, slotStride, residentCap)
+}
+
+// rxGPUSupported reports whether cfg matches the fixed options compiled into
+// the RandomX CUDA kernel.
+func rxGPUSupported(cfg randomx.VMConfig) bool {
+	return cfg.JumpBits == 8 && cfg.JumpOffset == 8 &&
+		cfg.StoreL3Condition == 14 && cfg.ProgramRoundMask == 0 &&
+		cfg.ProgramSize == 256 &&
+		!cfg.ProgramWidePrefetch && !cfg.ProgramAESMix
+}
+
+func (st *cudaState) loadRandomXModule() error {
+	arch := fmt.Sprintf("%d%d", st.major, st.minor)
+	var ptx []byte
+	source := ""
+	if os.Getenv("CPUMINER_CUDA_NO_NVRTC") == "" {
+		for _, lib := range nvrtcLibraryCandidates() {
+			p, logMsg, code := nvrtcCompile(lib, randomxSource, arch)
+			if code == 0 && len(p) > 0 {
+				ptx = p
+				source = fmt.Sprintf("NVRTC %s compute_%s", filepath.Base(lib), arch)
+				break
+			}
+			loggo.Debug("CUDA RandomX NVRTC %s compute_%s failed (code %d): %s", lib, arch, code, strings.TrimSpace(logMsg))
+		}
+	}
+	if len(ptx) == 0 {
+		ptx = randomxPTX
+		source = "embedded PTX"
+	}
+	buf := append(append([]byte{}, ptx...), 0)
+	var module unsafe.Pointer
+	if code := int(C.cuda_module_load(unsafe.Pointer(&buf[0]), &module)); code != 0 {
+		return fmt.Errorf("load RandomX CUDA module from %s: %v", source, cudaErr("cuModuleLoadDataEx", code))
+	}
+	cName := C.CString("randomx_hash")
+	defer C.free(unsafe.Pointer(cName))
+	var fn unsafe.Pointer
+	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
+		return fmt.Errorf("find kernel randomx_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	var occ C.int
+	if code := int(C.cuda_occupancy(fn, rxBlockThreads, rxSharedPerBlock, &occ)); code == 0 && occ > 0 {
+		st.rxOccBlocks = int(occ)
+	}
+	consts := rxBuildConsts()
+	var ptr C.ulonglong
+	if code := int(C.cuda_mem_alloc(&ptr, C.ulonglong(len(consts)))); code != 0 {
+		return cudaErr("cuMemAlloc rx consts", code)
+	}
+	if code := int(C.cuda_memcpy_htod(ptr, unsafe.Pointer(&consts[0]), C.ulonglong(len(consts)))); code != 0 {
+		C.cuda_mem_free(ptr)
+		return cudaErr("cuMemcpyHtoD rx consts", code)
+	}
+	st.rxModule = module
+	st.fnRX = fn
+	st.rxSource = source
+	st.rxConstsPtr = uint64(ptr)
+	return nil
+}
+
+func (st *cudaState) freeRandomXDataset() {
+	if st.rxDatasetPtr != 0 {
+		C.cuda_mem_free(C.ulonglong(st.rxDatasetPtr))
+		st.rxDatasetPtr = 0
+	}
+	if st.rxPin != nil {
+		rxPool.release(st.rxPin)
+		st.rxPin = nil
+	}
+	st.rxKey = ""
+	st.rxDatasetBytes = 0
+}
+
+func (st *cudaState) ensureRandomXDataset(algo string, seed []byte) error {
+	key := rxKey(algo, seed, false)
+	if st.rxKey == key && st.rxDatasetPtr != 0 {
+		return nil
+	}
+	st.freeRandomXDataset()
+	// Release the shared scratchpad and any KawPow DAG so the 2 GiB dataset
+	// fits in device memory.
+	if st.cnScratch != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnScratch))
+		st.cnScratch = 0
+		st.cnScratchCap = 0
+	}
+	st.freeEpoch()
+	entry, data, err := rxPool.pinFull(algo, seed)
+	if err != nil {
+		return err
+	}
+	var ptr C.ulonglong
+	if code := int(C.cuda_mem_alloc(&ptr, C.ulonglong(len(data)))); code != 0 {
+		rxPool.release(entry)
+		return cudaErr("cuMemAlloc rx dataset", code)
+	}
+	if code := int(C.cuda_memcpy_htod(ptr, unsafe.Pointer(&data[0]), C.ulonglong(len(data)))); code != 0 {
+		C.cuda_mem_free(ptr)
+		rxPool.release(entry)
+		return cudaErr("cuMemcpyHtoD rx dataset", code)
+	}
+	st.rxPin = entry
+	st.rxDatasetPtr = uint64(ptr)
+	st.rxDatasetBytes = uint64(len(data))
+	st.rxKey = key
+	return nil
+}
+
+func (st *cudaState) randomxHashBatch(blob []byte, algo string, seed []byte, count int, nonceOffset int, out []byte) error {
+	if len(blob) == 0 || len(blob) > 4096 {
+		return fmt.Errorf("randomx blob length %d out of range", len(blob))
+	}
+	cfg, ok := rxConfigs[algo]
+	if !ok {
+		return fmt.Errorf("no RandomX CUDA kernel for %s", algo)
+	}
+	if !rxGPUSupported(cfg) {
+		return fmt.Errorf("RandomX config for %s is not supported by the CUDA kernel", algo)
+	}
+	if len(seed) == 0 {
+		return errors.New("randomx requires a seed")
+	}
+	slotStride := rxSlotStride(uint32(cfg.ScratchpadL3), uint32(cfg.ProgramSize))
+	residentCap := st.rxOccBlocks * st.smCount * rxBlockThreads
+	batch := rxBatchForMem(st.freeMiB, slotStride, residentCap)
+	if count <= 0 || count > batch {
+		return fmt.Errorf("randomx batch %d out of range (max %d)", count, batch)
+	}
+	if len(out) < count*32 {
+		return fmt.Errorf("randomx output buffer %d < %d", len(out), count*32)
+	}
+	if st.fnRX == nil {
+		if err := st.loadRandomXModule(); err != nil {
+			return err
+		}
+	}
+	if err := st.ensureRandomXDataset(algo, seed); err != nil {
+		return err
+	}
+	if err := st.ensureScratch(uint64(count) * slotStride); err != nil {
+		return err
+	}
+	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
+		return cudaErr("cuMemcpyHtoD rx blob", code)
+	}
+	nonceBase := uint32(0)
+	cOff := -1
+	if nonceOffset >= 0 {
+		if nonceOffset+4 > len(blob) {
+			return fmt.Errorf("randomx nonce offset %d out of blob %d", nonceOffset, len(blob))
+		}
+		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
+		cOff = nonceOffset
+	}
+	wow := 0
+	if algo == "rx/wow" {
+		wow = 1
+	}
+	const block = rxBlockThreads
+	grid := (count + block - 1) / block
+	if code := int(C.cuda_launch_randomx(st.fnRX, C.uint(grid), C.uint(block),
+		C.uint(rxSharedPerBlock),
+		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
+		C.uint(count), C.ulonglong(st.rxDatasetPtr),
+		C.uint(cfg.ScratchpadL1), C.uint(cfg.ScratchpadL2), C.uint(cfg.ScratchpadL3),
+		C.uint(cfg.DatasetBaseSize), C.uint(cfg.DatasetExtraSize),
+		C.uint(cfg.ProgramCount), C.uint(cfg.ProgramIterations), C.uint(cfg.ProgramSize),
+		C.int(wow), C.ulonglong(st.rxConstsPtr), C.ulonglong(st.cnScratch),
+		C.ulonglong(st.outBufPtr))); code != 0 {
+		return cudaErr("cuLaunchKernel randomx_hash", code)
+	}
+	if code := int(C.cuda_ctx_sync()); code != 0 {
+		return cudaErr("cuCtxSynchronize randomx_hash", code)
+	}
+	if code := int(C.cuda_memcpy_dtoh(unsafe.Pointer(&out[0]), C.ulonglong(st.outBufPtr), C.ulonglong(count*32))); code != 0 {
+		return cudaErr("cuMemcpyDtoH rx out", code)
+	}
+	return nil
+}
+
+func gpuRandomXBatchHash(blob []byte, algo string, seed []byte, count int, nonceOffset int, out []byte) bool {
+	if !gpuOn.Load() || !gpuRandomXReadyOn.Load() || len(seed) == 0 {
+		return false
+	}
+	gpuMu.Lock()
+	defer gpuMu.Unlock()
+	st := gpuState
+	if st == nil || st.rxFailed {
+		return false
+	}
+	if err := st.randomxHashBatch(blob, algo, seed, count, nonceOffset, out); err != nil {
+		st.rxFailed = true
+		st.rxErr = err
+		gpuRandomXReadyOn.Store(false)
+		loggo.Warn("CUDA RandomX disabled: %v (falling back to CPU)", err)
 		return false
 	}
 	return true
