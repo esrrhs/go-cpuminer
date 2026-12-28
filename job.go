@@ -29,6 +29,9 @@ type Job struct {
 	// verusExtra is the trailing payload a Verus pool appends to the header when
 	// it hashes a share; it has to be sent back untouched with every submit.
 	verusExtra string
+	// verusSoln is the full CompactSize-prefixed 1344-byte solution template for
+	// V2_3 PBaaS pools. submitVerus patches the 4-byte nonce into its tail.
+	verusSoln string
 }
 
 func (j *Job) setBlob(blob string) bool {

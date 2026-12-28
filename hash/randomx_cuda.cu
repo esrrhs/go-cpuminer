@@ -323,7 +323,7 @@ __device__ __forceinline__ u64 rx_reciprocal(u32 divisor) {
 // options: optimizeSelfBranches on, every other optimization off, JumpBits 8,
 // JumpOffset 8, StoreL3Condition 14 and ProgramRoundMask 0.
 __device__ void rx_compile(const u8 *prog, u32 programSize, const u8 *freqIndex, u8 *out,
-                           u32 l1, u32 l2, u32 l3) {
+                           u64 outStride, u32 l1, u32 l2, u32 l3) {
     u32 ScratchpadL1Mask = (l1 / 8u - 1u) * 8u;
     u32 ScratchpadL2Mask = (l2 / 8u - 1u) * 8u;
     u32 ScratchpadL3Mask = (l3 / 8u - 1u) * 8u;
@@ -456,7 +456,7 @@ __device__ void rx_compile(const u8 *prog, u32 programSize, const u8 *freqIndex,
             break;
         }
 
-        u32 *w = (u32 *)(out + (u64)i * 16u);
+        u32 *w = (u32 *)(out + (u64)i * outStride);
         w[0] = op | ((u32)immB << 8) | ((u32)src << 16) | ((u32)dst << 24);
         w[1] = memMask;
         ((u64 *)(w + 2))[0] = imm;
@@ -474,49 +474,16 @@ struct RxRegs {
 
 static_assert(sizeof(RxRegs) == 256, "RxRegs must be 256 bytes");
 
-__device__ __forceinline__ double rx_add(double a, double b, u32 mode) {
-    switch (mode & 3u) {
-    case 0: return __dadd_rn(a, b);
-    case 1: return __dadd_rd(a, b);
-    case 2: return __dadd_ru(a, b);
-    default: return __dadd_rz(a, b);
-    }
-}
+// rx_smem holds one 256-byte register file per thread, padded to 264 bytes so
+// that 64-bit accesses by consecutive threads spread across shared memory
+// banks. The host launches blockDim.x = 32 with blockDim.x * 264 bytes of
+// dynamic shared memory.
+extern __shared__ u8 rx_smem[];
 
-__device__ __forceinline__ double rx_sub(double a, double b, u32 mode) {
-    switch (mode & 3u) {
-    case 0: return __dsub_rn(a, b);
-    case 1: return __dsub_rd(a, b);
-    case 2: return __dsub_ru(a, b);
-    default: return __dsub_rz(a, b);
-    }
-}
-
-__device__ __forceinline__ double rx_mul(double a, double b, u32 mode) {
-    switch (mode & 3u) {
-    case 0: return __dmul_rn(a, b);
-    case 1: return __dmul_rd(a, b);
-    case 2: return __dmul_ru(a, b);
-    default: return __dmul_rz(a, b);
-    }
-}
-
-__device__ __forceinline__ double rx_div(double a, double b, u32 mode) {
-    switch (mode & 3u) {
-    case 0: return __ddiv_rn(a, b);
-    case 1: return __ddiv_rd(a, b);
-    case 2: return __ddiv_ru(a, b);
-    default: return __ddiv_rz(a, b);
-    }
-}
-
-__device__ __forceinline__ double rx_sqrt(double a, u32 mode) {
-    switch (mode & 3u) {
-    case 0: return __dsqrt_rn(a);
-    case 1: return __dsqrt_rd(a);
-    case 2: return __dsqrt_ru(a);
-    default: return __dsqrt_rz(a);
-    }
+__device__ __forceinline__ double rx_sel4(double rn, double rd, double ru, double rz, u32 mode) {
+    double a = (mode & 1u) ? rd : rn;
+    double b = (mode & 1u) ? rz : ru;
+    return (mode & 2u) ? b : a;
 }
 
 __device__ __forceinline__ u64 rx_pad_load64(const u8 *pad, u32 addr) {
@@ -535,113 +502,138 @@ __device__ __forceinline__ void rx_pad_load32f(const u8 *pad, u32 addr, double *
 }
 
 // rx_execute interprets one compiled RandomX program against the register file
-// and scratchpad, matching go-randomx's VMByteCode.Execute.
-__device__ void rx_execute(RxRegs *regs, u8 *pad, const u8 *prog, u32 programSize,
+// and scratchpad, matching go-randomx's VMByteCode.Execute. The register operands
+// and the single possible scratchpad load are hoisted out of the opcode switch so
+// that a divergent warp issues one global load per VM instruction instead of one
+// serialized load per distinct memory opcode.
+__device__ void rx_execute(RxRegs *regs, u8 *pad, const u8 *prog, u64 progStride, u32 programSize,
                            const u64 expMask[2], u32 *fprcPtr) {
     u32 fprc = *fprcPtr;
     int pc = 0;
+    u32 w0 = 0, memMask = 0;
+    u64 imm = 0;
+    if (pc < (int)programSize) {
+        const u32 *pw = (const u32 *)(prog + (u64)pc * progStride);
+        w0 = pw[0];
+        memMask = pw[1];
+        imm = ((const u64 *)(pw + 2))[0];
+    }
     while (pc < (int)programSize) {
-        const u32 *pw = (const u32 *)(prog + (u64)pc * 16u);
-        u32 w0 = pw[0];
-        u32 memMask = pw[1];
-        u64 imm = ((const u64 *)(pw + 2))[0];
+        const int basePc = pc;
+        u32 nextW0 = 0, nextMemMask = 0;
+        u64 nextImm = 0;
+        if (pc + 1 < (int)programSize) {
+            const u32 *nw = (const u32 *)(prog + (u64)(pc + 1) * progStride);
+            nextW0 = nw[0];
+            nextMemMask = nw[1];
+            nextImm = ((const u64 *)(nw + 2))[0];
+        }
         u8 op = (u8)(w0 & 0xffu);
         u8 immB = (u8)((w0 >> 8) & 0xffu);
         u8 src = (u8)((w0 >> 16) & 0xffu);
         u8 dst = (u8)((w0 >> 24) & 0xffu);
-        u32 addr;
+
+        u64 rDst = regs->R[dst];
+        u64 rSrc = (op == 38u || op == 39u) ? 0ULL : regs->R[src];
+
+        bool isLoad = (op == 2u || op == 3u || op == 6u || op == 7u || op == 10u ||
+                       op == 11u || op == 13u || op == 14u || op == 16u || op == 17u ||
+                       op == 21u || op == 22u || op == 31u || op == 33u || op == 36u);
+        u64 memVal = 0;
+        if (isLoad) {
+            u32 addr;
+            if (op == 3u || op == 7u || op == 11u || op == 14u || op == 17u || op == 22u) {
+                addr = (u32)imm;
+            } else {
+                addr = (u32)(rSrc + imm) & memMask;
+            }
+            memVal = *(const u64 *)(pad + addr);
+        }
 
         switch (op) {
         case 0: // VM_NOP
             break;
         case 1: // VM_IADD_RS
-            regs->R[dst] += (regs->R[src] << immB) + imm;
+            rDst += (rSrc << immB) + imm;
             break;
         case 2: // VM_IADD_M
-            addr = (u32)(regs->R[src] + imm) & memMask;
-            regs->R[dst] += rx_pad_load64(pad, addr);
+            rDst += memVal;
             break;
         case 3: // VM_IADD_MZ
-            regs->R[dst] += rx_pad_load64(pad, (u32)imm);
+            rDst += memVal;
             break;
         case 4: // VM_ISUB_R
-            regs->R[dst] -= regs->R[src];
+            rDst -= rSrc;
             break;
         case 5: // VM_ISUB_I
-            regs->R[dst] -= imm;
+            rDst -= imm;
             break;
         case 6: // VM_ISUB_M
-            addr = (u32)(regs->R[src] + imm) & memMask;
-            regs->R[dst] -= rx_pad_load64(pad, addr);
+            rDst -= memVal;
             break;
         case 7: // VM_ISUB_MZ
-            regs->R[dst] -= rx_pad_load64(pad, (u32)imm);
+            rDst -= memVal;
             break;
         case 8: // VM_IMUL_R
-            regs->R[dst] *= regs->R[src];
+            rDst *= rSrc;
             break;
         case 9: // VM_IMUL_I
-            regs->R[dst] *= imm;
+            rDst *= imm;
             break;
         case 10: // VM_IMUL_M
-            addr = (u32)(regs->R[src] + imm) & memMask;
-            regs->R[dst] *= rx_pad_load64(pad, addr);
+            rDst *= memVal;
             break;
         case 11: // VM_IMUL_MZ
-            regs->R[dst] *= rx_pad_load64(pad, (u32)imm);
+            rDst *= memVal;
             break;
         case 12: // VM_IMULH_R
-            regs->R[dst] = __umul64hi(regs->R[dst], regs->R[src]);
+            rDst = __umul64hi(rDst, rSrc);
             break;
         case 13: // VM_IMULH_M
-            addr = (u32)(regs->R[src] + imm) & memMask;
-            regs->R[dst] = __umul64hi(regs->R[dst], rx_pad_load64(pad, addr));
+            rDst = __umul64hi(rDst, memVal);
             break;
         case 14: // VM_IMULH_MZ
-            regs->R[dst] = __umul64hi(regs->R[dst], rx_pad_load64(pad, (u32)imm));
+            rDst = __umul64hi(rDst, memVal);
             break;
         case 15: // VM_ISMULH_R
-            regs->R[dst] = rx_smulh((s64)regs->R[dst], (s64)regs->R[src]);
+            rDst = rx_smulh((s64)rDst, (s64)rSrc);
             break;
         case 16: // VM_ISMULH_M
-            addr = (u32)(regs->R[src] + imm) & memMask;
-            regs->R[dst] = rx_smulh((s64)regs->R[dst], (s64)rx_pad_load64(pad, addr));
+            rDst = rx_smulh((s64)rDst, (s64)memVal);
             break;
         case 17: // VM_ISMULH_MZ
-            regs->R[dst] = rx_smulh((s64)regs->R[dst], (s64)rx_pad_load64(pad, (u32)imm));
+            rDst = rx_smulh((s64)rDst, (s64)memVal);
             break;
         case 18: // VM_INEG_R
-            regs->R[dst] = 0ULL - regs->R[dst];
+            rDst = 0ULL - rDst;
             break;
         case 19: // VM_IXOR_R
-            regs->R[dst] ^= regs->R[src];
+            rDst ^= rSrc;
             break;
         case 20: // VM_IXOR_I
-            regs->R[dst] ^= imm;
+            rDst ^= imm;
             break;
         case 21: // VM_IXOR_M
-            addr = (u32)(regs->R[src] + imm) & memMask;
-            regs->R[dst] ^= rx_pad_load64(pad, addr);
+            rDst ^= memVal;
             break;
         case 22: // VM_IXOR_MZ
-            regs->R[dst] ^= rx_pad_load64(pad, (u32)imm);
+            rDst ^= memVal;
             break;
         case 23: // VM_IROR_R
-            regs->R[dst] = rx_rotr64(regs->R[dst], (int)(regs->R[src] & 63ULL));
+            rDst = rx_rotr64(rDst, (int)(rSrc & 63ULL));
             break;
         case 24: // VM_IROR_I
-            regs->R[dst] = rx_rotr64(regs->R[dst], (int)immB);
+            rDst = rx_rotr64(rDst, (int)immB);
             break;
         case 25: // VM_IROL_R
-            regs->R[dst] = rx_rotl64(regs->R[dst], (int)(regs->R[src] & 63ULL));
+            rDst = rx_rotl64(rDst, (int)(rSrc & 63ULL));
             break;
         case 26: // VM_IROL_I
-            regs->R[dst] = rx_rotl64(regs->R[dst], (int)immB);
+            rDst = rx_rotl64(rDst, (int)immB);
             break;
         case 27: { // VM_ISWAP_R
-            u64 tmp = regs->R[dst];
-            regs->R[dst] = regs->R[src];
-            regs->R[src] = tmp;
+            regs->R[src] = rDst;
+            rDst = rSrc;
             break;
         }
         case 28: { // VM_FSWAP_RF
@@ -656,89 +648,144 @@ __device__ void rx_execute(RxRegs *regs, u8 *pad, const u8 *prog, u32 programSiz
             regs->E[dst][1] = tmp;
             break;
         }
-        case 30: // VM_FADD_R
-            regs->F[dst][0] = rx_add(regs->F[dst][0], regs->A[src][0], fprc);
-            regs->F[dst][1] = rx_add(regs->F[dst][1], regs->A[src][1], fprc);
-            break;
-        case 31: { // VM_FADD_M
-            double lo, hi;
-            addr = (u32)(regs->R[src] + imm) & memMask;
-            rx_pad_load32f(pad, addr, &lo, &hi);
-            regs->F[dst][0] = rx_add(regs->F[dst][0], lo, fprc);
-            regs->F[dst][1] = rx_add(regs->F[dst][1], hi, fprc);
+        case 30: { // VM_FADD_R
+            double a0 = regs->F[dst][0], a1 = regs->F[dst][1];
+            double b0 = regs->A[src][0], b1 = regs->A[src][1];
+            u32 m = fprc & 3u;
+            regs->F[dst][0] = rx_sel4(__dadd_rn(a0, b0), __dadd_rd(a0, b0),
+                                      __dadd_ru(a0, b0), __dadd_rz(a0, b0), m);
+            regs->F[dst][1] = rx_sel4(__dadd_rn(a1, b1), __dadd_rd(a1, b1),
+                                      __dadd_ru(a1, b1), __dadd_rz(a1, b1), m);
             break;
         }
-        case 32: // VM_FSUB_R
-            regs->F[dst][0] = rx_sub(regs->F[dst][0], regs->A[src][0], fprc);
-            regs->F[dst][1] = rx_sub(regs->F[dst][1], regs->A[src][1], fprc);
+        case 31: { // VM_FADD_M
+            s32 a = (s32)(u32)memVal;
+            s32 b = (s32)(u32)(memVal >> 32);
+            double lo = (double)a, hi = (double)b;
+            double a0 = regs->F[dst][0], a1 = regs->F[dst][1];
+            u32 m = fprc & 3u;
+            regs->F[dst][0] = rx_sel4(__dadd_rn(a0, lo), __dadd_rd(a0, lo),
+                                      __dadd_ru(a0, lo), __dadd_rz(a0, lo), m);
+            regs->F[dst][1] = rx_sel4(__dadd_rn(a1, hi), __dadd_rd(a1, hi),
+                                      __dadd_ru(a1, hi), __dadd_rz(a1, hi), m);
             break;
+        }
+        case 32: { // VM_FSUB_R
+            double a0 = regs->F[dst][0], a1 = regs->F[dst][1];
+            double b0 = regs->A[src][0], b1 = regs->A[src][1];
+            u32 m = fprc & 3u;
+            regs->F[dst][0] = rx_sel4(__dsub_rn(a0, b0), __dsub_rd(a0, b0),
+                                      __dsub_ru(a0, b0), __dsub_rz(a0, b0), m);
+            regs->F[dst][1] = rx_sel4(__dsub_rn(a1, b1), __dsub_rd(a1, b1),
+                                      __dsub_ru(a1, b1), __dsub_rz(a1, b1), m);
+            break;
+        }
         case 33: { // VM_FSUB_M
-            double lo, hi;
-            addr = (u32)(regs->R[src] + imm) & memMask;
-            rx_pad_load32f(pad, addr, &lo, &hi);
-            regs->F[dst][0] = rx_sub(regs->F[dst][0], lo, fprc);
-            regs->F[dst][1] = rx_sub(regs->F[dst][1], hi, fprc);
+            s32 a = (s32)(u32)memVal;
+            s32 b = (s32)(u32)(memVal >> 32);
+            double lo = (double)a, hi = (double)b;
+            double a0 = regs->F[dst][0], a1 = regs->F[dst][1];
+            u32 m = fprc & 3u;
+            regs->F[dst][0] = rx_sel4(__dsub_rn(a0, lo), __dsub_rd(a0, lo),
+                                      __dsub_ru(a0, lo), __dsub_rz(a0, lo), m);
+            regs->F[dst][1] = rx_sel4(__dsub_rn(a1, hi), __dsub_rd(a1, hi),
+                                      __dsub_ru(a1, hi), __dsub_rz(a1, hi), m);
             break;
         }
         case 34: // VM_FSCAL_R
             regs->F[dst][0] = rx_scale_negate(regs->F[dst][0]);
             regs->F[dst][1] = rx_scale_negate(regs->F[dst][1]);
             break;
-        case 35: // VM_FMUL_R
-            regs->E[dst][0] = rx_mul(regs->E[dst][0], regs->A[src][0], fprc);
-            regs->E[dst][1] = rx_mul(regs->E[dst][1], regs->A[src][1], fprc);
-            break;
-        case 36: { // VM_FDIV_M
-            double lo, hi;
-            addr = (u32)(regs->R[src] + imm) & memMask;
-            rx_pad_load32f(pad, addr, &lo, &hi);
-            lo = rx_mask_exp_mantissa(lo, expMask[0]);
-            hi = rx_mask_exp_mantissa(hi, expMask[1]);
-            regs->E[dst][0] = rx_div(regs->E[dst][0], lo, fprc);
-            regs->E[dst][1] = rx_div(regs->E[dst][1], hi, fprc);
+        case 35: { // VM_FMUL_R
+            double a0 = regs->E[dst][0], a1 = regs->E[dst][1];
+            double b0 = regs->A[src][0], b1 = regs->A[src][1];
+            u32 m = fprc & 3u;
+            regs->E[dst][0] = rx_sel4(__dmul_rn(a0, b0), __dmul_rd(a0, b0),
+                                      __dmul_ru(a0, b0), __dmul_rz(a0, b0), m);
+            regs->E[dst][1] = rx_sel4(__dmul_rn(a1, b1), __dmul_rd(a1, b1),
+                                      __dmul_ru(a1, b1), __dmul_rz(a1, b1), m);
             break;
         }
-        case 37: // VM_FSQRT_R
-            regs->E[dst][0] = rx_sqrt(regs->E[dst][0], fprc);
-            regs->E[dst][1] = rx_sqrt(regs->E[dst][1], fprc);
+        case 36: { // VM_FDIV_M
+            s32 a = (s32)(u32)memVal;
+            s32 b = (s32)(u32)(memVal >> 32);
+            double lo = rx_mask_exp_mantissa((double)a, expMask[0]);
+            double hi = rx_mask_exp_mantissa((double)b, expMask[1]);
+            double e0 = regs->E[dst][0], e1 = regs->E[dst][1];
+            double r0, r1;
+            switch (fprc & 3u) {
+            case 0: r0 = __ddiv_rn(e0, lo); r1 = __ddiv_rn(e1, hi); break;
+            case 1: r0 = __ddiv_rd(e0, lo); r1 = __ddiv_rd(e1, hi); break;
+            case 2: r0 = __ddiv_ru(e0, lo); r1 = __ddiv_ru(e1, hi); break;
+            default: r0 = __ddiv_rz(e0, lo); r1 = __ddiv_rz(e1, hi); break;
+            }
+            regs->E[dst][0] = r0;
+            regs->E[dst][1] = r1;
             break;
+        }
+        case 37: { // VM_FSQRT_R
+            double e0 = regs->E[dst][0], e1 = regs->E[dst][1];
+            double r0, r1;
+            switch (fprc & 3u) {
+            case 0: r0 = __dsqrt_rn(e0); r1 = __dsqrt_rn(e1); break;
+            case 1: r0 = __dsqrt_rd(e0); r1 = __dsqrt_rd(e1); break;
+            case 2: r0 = __dsqrt_ru(e0); r1 = __dsqrt_ru(e1); break;
+            default: r0 = __dsqrt_rz(e0); r1 = __dsqrt_rz(e1); break;
+            }
+            regs->E[dst][0] = r0;
+            regs->E[dst][1] = r1;
+            break;
+        }
         case 38: // VM_CBRANCH
-            regs->R[dst] += imm;
-            if ((regs->R[dst] & (u64)memMask) == 0ULL) {
+            rDst += imm;
+            if ((rDst & (u64)memMask) == 0ULL) {
                 pc = (int)(s16)(((u32)immB << 8) | (u32)src);
             }
             break;
         case 39: // VM_CADD
-            regs->R[dst] += imm;
-            if ((regs->R[dst] & (u64)memMask) == 0ULL) {
-                regs->R[dst] += imm;
-                if ((regs->R[dst] & (u64)memMask) == 0ULL) {
-                    regs->R[dst] += imm;
+            rDst += imm;
+            if ((rDst & (u64)memMask) == 0ULL) {
+                rDst += imm;
+                if ((rDst & (u64)memMask) == 0ULL) {
+                    rDst += imm;
                 }
             }
             break;
         case 40: { // VM_CFROUND
-            u64 isrc = rx_rotr64(regs->R[src], (int)immB);
+            u64 isrc = rx_rotr64(rSrc, (int)immB);
             if ((isrc & imm) == 0ULL) {
                 fprc = (u32)(isrc & 3ULL);
             }
             break;
         }
         case 41: // VM_ISTORE
-            addr = (u32)(regs->R[dst] + imm) & memMask;
-            rx_pad_store64(pad, addr, regs->R[src]);
+            rx_pad_store64(pad, (u32)(rDst + imm) & memMask, rSrc);
             break;
         default:
             break;
         }
-        pc++;
+        if ((op >= 1u && op <= 27u) || op == 38u || op == 39u) {
+            regs->R[dst] = rDst;
+        }
+        int nextPc = pc + 1;
+        if (pc == basePc) {
+            w0 = nextW0;
+            memMask = nextMemMask;
+            imm = nextImm;
+        } else if (nextPc < (int)programSize) {
+            const u32 *nw = (const u32 *)(prog + (u64)nextPc * progStride);
+            w0 = nw[0];
+            memMask = nw[1];
+            imm = ((const u64 *)(nw + 2))[0];
+        }
+        pc = nextPc;
     }
     *fprcPtr = fprc;
 }
 
 // ---- VM run ----
 
-__device__ void rx_run(RxRegs *regs, u8 *pad, u8 *buf, u8 *prog, u32 progSize,
+__device__ void rx_run(RxRegs *regs, u8 *pad, u8 *buf, u8 *prog, u64 progStride, u32 progSize,
                        u32 l1, u32 l2, u32 l3,
                        u32 dsBase, u32 dsExtra,
                        u32 progIter,
@@ -757,7 +804,7 @@ __device__ void rx_run(RxRegs *regs, u8 *pad, u8 *buf, u8 *prog, u32 progSize,
         addressRegisters >>= 1;
     }
 
-    rx_compile(buf + 128, progSize, freq, prog, l1, l2, l3);
+    rx_compile(buf + 128, progSize, freq, prog, progStride, l1, l2, l3);
 
     for (int i = 0; i < 8; i++) {
         regs->R[i] = 0;
@@ -803,7 +850,7 @@ __device__ void rx_run(RxRegs *regs, u8 *pad, u8 *buf, u8 *prog, u32 progSize,
             regs->E[i][1] = rx_mask_exp_mantissa(hi, expMask[1]);
         }
 
-        rx_execute(regs, pad, prog, progSize, expMask, fprcPtr);
+        rx_execute(regs, pad, prog, progStride, progSize, expMask, fprcPtr);
 
         u32 readPtr = mem0;
         mem1 ^= (u32)(regs->R[readReg[2]] ^ regs->R[readReg[3]]);
@@ -849,10 +896,9 @@ __device__ void rx_hash_one(const u8 *blob, u32 blobLen, int nonceOffset, u32 no
                             int wow,
                             const u32 *keys, const u8 *freq,
                             const u32 *enc, const u32 *dec,
-                            u8 *base, u8 *out) {
+                            u8 *base, u8 *prog, u64 progStride, u8 *out) {
     u8 *pad = base;
-    u8 *prog = base + l3;
-    u8 *buf = prog + (u64)progSize * 16u;
+    u8 *buf = base + l3;
 
     const u32 *gen1Keys = keys;
     const u32 *hash1State = keys + 16;
@@ -864,23 +910,23 @@ __device__ void rx_hash_one(const u8 *blob, u32 blobLen, int nonceOffset, u32 no
 
     rx_fill_aes1rx4(hs, pad, l3, gen1Keys, enc, dec);
 
-    RxRegs regs;
+    RxRegs *regsp = (RxRegs *)(rx_smem + (u64)threadIdx.x * 264ULL);
     u32 fprc = 0;
     for (u32 chain = 0; chain + 1u < progCount; chain++) {
-        rx_run(&regs, pad, buf, prog, progSize, l1, l2, l3, dsBase, dsExtra, progIter,
+        rx_run(regsp, pad, buf, prog, progStride, progSize, l1, l2, l3, dsBase, dsExtra, progIter,
                freq, fill4Keys, enc, dec, dataset, &fprc, hs);
-        rx_b2b_sum512((u8 *)hs, (const u8 *)&regs, 256u);
+        rx_b2b_sum512((u8 *)hs, (const u8 *)regsp, 256u);
     }
-    rx_run(&regs, pad, buf, prog, progSize, l1, l2, l3, dsBase, dsExtra, progIter,
+    rx_run(regsp, pad, buf, prog, progStride, progSize, l1, l2, l3, dsBase, dsExtra, progIter,
            freq, fill4Keys, enc, dec, dataset, &fprc, hs);
 
     u32 st[16];
     rx_hash_aes1rx4(st, pad, l3, hash1State, hash1XKeys, enc, dec);
     for (int i = 0; i < 8; i++) {
-        regs.A[i / 2][i % 2] = __longlong_as_double((s64)((const u64 *)st)[i]);
+        regsp->A[i / 2][i % 2] = __longlong_as_double((s64)((const u64 *)st)[i]);
     }
 
-    rx_b2b_sum256(out, (const u8 *)&regs, 256u);
+    rx_b2b_sum256(out, (const u8 *)regsp, 256u);
 }
 
 // ---- kernel ----
@@ -894,33 +940,25 @@ extern "C" __global__ void randomx_hash(
     int wow,
     const u8 *consts,
     u8 *scratch, u8 *out) {
-    __shared__ u32 s_enc[1024];
-    __shared__ u32 s_dec[1024];
-    __shared__ u32 s_keys[104];
-    __shared__ u8 s_freq[256];
-
-    const u32 *c32 = (const u32 *)consts;
-    for (int i = (int)threadIdx.x; i < 1024; i += (int)blockDim.x) {
-        s_enc[i] = c32[i];
-        s_dec[i] = c32[1024 + i];
-    }
-    for (int i = (int)threadIdx.x; i < 104; i += (int)blockDim.x) {
-        s_keys[i] = c32[2048 + i];
-    }
-    const u8 *freqSrc = consts + 8608 + (wow ? 256 : 0);
-    for (int i = (int)threadIdx.x; i < 256; i += (int)blockDim.x) {
-        s_freq[i] = freqSrc[i];
-    }
-    __syncthreads();
-
     u32 slot = blockIdx.x * blockDim.x + threadIdx.x;
     if (slot >= count) {
         return;
     }
 
-    u64 slotStride = (u64)l3 + (u64)progSize * 16ULL + 2176ULL;
-    u8 *base = scratch + (u64)slot * slotStride;
+    // The AES tables, keys and frequency table stay in the read-only global
+    // constants buffer so that shared memory is available to the register
+    // files; the tables are small enough to live in L1.
+    const u32 *c32 = (const u32 *)consts;
+    const u32 *enc = c32;
+    const u32 *dec = c32 + 1024;
+    const u32 *keys = c32 + 2048;
+    const u8 *freq = consts + 8608 + (wow ? 256 : 0);
+
+    u64 perSlot = (u64)l3 + 2176ULL;
+    u8 *base = scratch + (u64)slot * perSlot;
+    u64 progStride = (u64)count * 16ULL;
+    u8 *prog = scratch + (u64)count * perSlot + (u64)slot * 16ULL;
     rx_hash_one(blob, blobLen, nonceOffset, nonceBase + slot, dataset,
                 l1, l2, l3, dsBase, dsExtra, progCount, progIter, progSize,
-                wow, s_keys, s_freq, s_enc, s_dec, base, out + (u64)slot * 32ULL);
+                wow, keys, freq, enc, dec, base, prog, progStride, out + (u64)slot * 32ULL);
 }

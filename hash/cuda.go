@@ -303,6 +303,7 @@ int cuda_launch_ghostrider_core(void *fn, unsigned int grid, unsigned int block,
 }
 
 int cuda_launch_randomx(void *fn, unsigned int grid, unsigned int block,
+                        unsigned int sharedBytes,
                         u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
                         u32 count, u64 dataset, u32 l1, u32 l2, u32 l3,
                         u32 dsBase, u32 dsExtra, u32 progCount, u32 progIter,
@@ -312,7 +313,7 @@ int cuda_launch_randomx(void *fn, unsigned int grid, unsigned int block,
 	                 &dataset, &l1, &l2, &l3, &dsBase, &dsExtra,
 	                 &progCount, &progIter, &progSize, &wow,
 	                 &consts, &scratch, &out };
-	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
+	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, sharedBytes, NULL, args, NULL);
 }
 
 int cuda_launch_argon2(void *fn, unsigned int grid, unsigned int block,
@@ -334,9 +335,9 @@ int cuda_launch_astrobwt(void *fn, unsigned int grid, unsigned int block,
 
 int cuda_launch_verushash(void *fn, unsigned int grid, unsigned int block,
                           u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
-                          u32 count, u64 tables, u64 rc, u64 scratch, u64 out) {
+                          u32 count, int v23, u64 tables, u64 rc, u64 scratch, u64 out) {
 	cuda_ctx_set();
-	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count, &v23,
 	                 &tables, &rc, &scratch, &out };
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
@@ -374,12 +375,12 @@ int cuda_device_attr(int dev, int attr, int *out) {
 	return g_cu.cuDeviceGetAttribute(out, attr, d);
 }
 
-int cuda_occupancy(void *fn, int blockSize, int *blocks) {
+int cuda_occupancy(void *fn, int blockSize, int sharedBytes, int *blocks) {
 	if (!g_cu.cuOccupancyMaxActiveBlocksPerMultiprocessor) {
 		*blocks = 0;
 		return 0;
 	}
-	return g_cu.cuOccupancyMaxActiveBlocksPerMultiprocessor(blocks, fn, blockSize, 0);
+	return g_cu.cuOccupancyMaxActiveBlocksPerMultiprocessor(blocks, fn, blockSize, sharedBytes);
 }
 
 typedef int (*fn_nvrtcCreateProgram)(void **, const char *, const char *, int, const char **, const char **);
@@ -470,6 +471,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -646,11 +648,13 @@ type cudaState struct {
 	rxDatasetPtr   uint64
 	rxDatasetBytes uint64
 	rxPin          *rxEntry
+	rxOccBlocks    int
+	cnOccBlocks    int
 
-	smCount    int
-	occBlocks  int
-	freeMiB    uint64
-	totalMiB   uint64
+	smCount   int
+	occBlocks int
+	freeMiB   uint64
+	totalMiB  uint64
 }
 
 // GPUAvailable reports whether the CUDA backend is enabled and ready.
@@ -739,11 +743,13 @@ func cudaInit(device int) (*cudaState, error) {
 	st.totalMiB = uint64(totalMem) >> 20
 	st.smCount = st.deviceAttr(16)
 	var blocks C.int
-	if code := int(C.cuda_occupancy(st.fnHash, 256, &blocks)); code == 0 {
+	if code := int(C.cuda_occupancy(st.fnHash, 256, 0, &blocks)); code == 0 {
 		st.occBlocks = int(blocks)
 	}
+	st.rxOccBlocks = rxOccupancyBlocks(st.deviceAttr(81), st.deviceAttr(82), st.deviceAttr(39), st.deviceAttr(106))
+	st.cnOccBlocks = cnOccupancyBlocks(st.deviceAttr(81), st.deviceAttr(82), st.deviceAttr(39), st.deviceAttr(106))
 	if st.fnCNGPU != nil || st.fnCNVariant != nil {
-		st.cnBatch = cnBatchForMem(st.freeMiB, 2<<20)
+		st.cnBatch = cnBatchForMem(st.freeMiB, 2<<20, st.smCount, st.cnOccBlocks)
 		if st.cnBatch > 0 {
 			gpuCNReadyOn.Store(true)
 		}
@@ -758,17 +764,82 @@ func cudaInit(device int) (*cudaState, error) {
 	return st, nil
 }
 
+// CryptoNight kernel launch geometry: 64-thread blocks, 9280 bytes of static
+// shared memory for the AES tables and at most 230 registers per thread
+// (rounded up to 240 for the occupancy estimate).
+const (
+	cnBlockThreads   = 64
+	cnSharedPerBlock = 9280
+	cnKernelRegs     = 240
+)
+
+// cnOccupancyBlocks estimates how many CryptoNight blocks fit on one SM from
+// the device limits. Shared memory holds the AES tables and registers limit
+// the GPU kernel to four blocks on compute 6.1.
+func cnOccupancyBlocks(sharedPerSM, regsPerSM, threadsPerSM, blocksPerSM int) int {
+	if sharedPerSM <= 0 || regsPerSM <= 0 || threadsPerSM <= 0 {
+		return 1
+	}
+	if blocksPerSM <= 0 {
+		blocksPerSM = 32
+	}
+	occ := sharedPerSM / cnSharedPerBlock
+	if v := regsPerSM / (cnKernelRegs * cnBlockThreads); v < occ {
+		occ = v
+	}
+	if v := threadsPerSM / cnBlockThreads; v < occ {
+		occ = v
+	}
+	if blocksPerSM < occ {
+		occ = blocksPerSM
+	}
+	if occ < 1 {
+		occ = 1
+	}
+	return occ
+}
+
 // cnBatchForMem picks the CryptoNight batch size (hashes per launch, each
-// with memBytes of scratchpad) that fits next to a 1 GiB safety margin.
-// Powers of two up to 4096 divide the 32768-nonce worker reserve block.
-func cnBatchForMem(freeMiB uint64, memBytes int) int {
-	for _, batch := range []int{4096, 2048, 1024, 512, 256} {
-		needMiB := (uint64(batch)*uint64(memBytes) + (1 << 20) - 1) >> 20
-		if freeMiB >= needMiB+1024 {
-			return batch
+// with memBytes of scratchpad) that fits next to a 1 GiB safety margin and
+// the number of threads the kernel can keep resident.
+func cnBatchForMem(freeMiB uint64, memBytes int, smCount int, occBlocks int) int {
+	if memBytes <= 0 || freeMiB <= 1024 {
+		return 0
+	}
+	avail := (freeMiB - 1024) << 20
+	maxThreads := int(avail / uint64(memBytes))
+	if smCount > 0 && occBlocks > 0 {
+		if residentCap := occBlocks * smCount * cnBlockThreads; maxThreads > residentCap {
+			maxThreads = residentCap
 		}
 	}
-	return 0
+	if maxThreads > gpuBatchCount {
+		maxThreads = gpuBatchCount
+	}
+	blocks := maxThreads / cnBlockThreads
+	if blocks < 1 {
+		return 0
+	}
+	if smCount > 1 {
+		// More resident threads raise throughput, while extra blocks on the
+		// busiest SM slow every thread down. Compare the fullest grid with a
+		// grid balanced across SMs and keep the better modeled estimate.
+		best := blocks
+		if balanced := (blocks / smCount) * smCount; balanced > 0 && balanced != blocks {
+			if cnBatchScore(balanced, smCount) > cnBatchScore(blocks, smCount) {
+				best = balanced
+			}
+		}
+		blocks = best
+	}
+	return blocks * cnBlockThreads
+}
+
+// cnBatchScore models relative throughput for blocks resident on smCount SMs:
+// total threads divided by the per-thread slowdown on the busiest SM.
+func cnBatchScore(blocks, smCount int) float64 {
+	perSM := ((blocks + smCount - 1) / smCount) * cnBlockThreads
+	return float64(blocks) / math.Pow(float64(perSM), 0.3)
 }
 
 func (st *cudaState) info() string {
@@ -925,6 +996,19 @@ func (st *cudaState) loadCNModule() error {
 	st.fnCNGPU = fnGPU
 	st.fnCNCCX = fnCCX
 	st.fnCNVariant = fnVariant
+	occ := 0
+	for _, fn := range []unsafe.Pointer{fnGPU, fnCCX, fnVariant} {
+		var b C.int
+		if code := int(C.cuda_occupancy(fn, cnBlockThreads, 0, &b)); code == 0 && b > 0 {
+			if occ == 0 || int(b) < occ {
+				occ = int(b)
+			}
+		}
+	}
+	if occ > 0 {
+		st.cnOccBlocks = occ
+	}
+	st.cnBatch = cnBatchForMem(st.freeMiB, 2<<20, st.smCount, st.cnOccBlocks)
 	st.cnTablesPtr = uint64(tables)
 	st.cnBlobPtr = uint64(blob)
 	st.cnRandProgPtr = uint64(randProg)
@@ -1233,14 +1317,27 @@ func gpuCNBatchFor(algo string) int {
 	gpuMu.Lock()
 	st := gpuState
 	var freeMiB uint64
+	smCount := 0
+	occBlocks := 0
 	if st != nil {
 		freeMiB = st.freeMiB
+		smCount = st.smCount
+		occBlocks = st.cnOccBlocks
 	}
 	gpuMu.Unlock()
 	if st == nil {
 		return 0
 	}
-	return cnBatchForMem(freeMiB, p.memBytes)
+	return cnBatchForMem(freeMiB, p.memBytes, smCount, occBlocks)
+}
+
+// releaseScratch frees the shared scratchpad buffer.
+func (st *cudaState) releaseScratch() {
+	if st.cnScratch != 0 {
+		C.cuda_mem_free(C.ulonglong(st.cnScratch))
+		st.cnScratch = 0
+		st.cnScratchCap = 0
+	}
 }
 
 // ensureScratch makes sure the shared GPU scratchpad buffer holds at least
@@ -1250,11 +1347,7 @@ func (st *cudaState) ensureScratch(needBytes uint64) error {
 	if st.cnScratch != 0 && st.cnScratchCap >= needBytes {
 		return nil
 	}
-	if st.cnScratch != 0 {
-		C.cuda_mem_free(C.ulonglong(st.cnScratch))
-		st.cnScratch = 0
-		st.cnScratchCap = 0
-	}
+	st.releaseScratch()
 	var free, total C.ulonglong
 	if code := int(C.cuda_mem_info(&free, &total)); code != 0 {
 		return cudaErr("cuMemGetInfo", code)
@@ -1310,14 +1403,14 @@ func (st *cudaState) cnHashBatch(blob []byte, algo string, height uint64, count 
 	if !generic {
 		return fmt.Errorf("no CUDA kernel for %s", algo)
 	}
-	batch := cnBatchForMem(st.freeMiB, p.memBytes)
+	batch := cnBatchForMem(st.freeMiB, p.memBytes, st.smCount, st.cnOccBlocks)
 	if count <= 0 || count > batch {
 		return fmt.Errorf("cn batch %d out of range (max %d)", count, batch)
 	}
 	if len(out) < count*32 {
 		return fmt.Errorf("cn output buffer %d < %d", len(out), count*32)
 	}
-	if err := st.ensureCNBuffers(p.memBytes, batch); err != nil {
+	if err := st.ensureCNBuffers(p.memBytes, count); err != nil {
 		return err
 	}
 	if code := int(C.cuda_memcpy_htod(C.ulonglong(st.cnBlobPtr), unsafe.Pointer(&blob[0]), C.ulonglong(len(blob)))); code != 0 {
@@ -1669,7 +1762,7 @@ func (st *cudaState) astroHashBatch(blob []byte, count int, nonceOffset int, out
 		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
 		cOff = nonceOffset
 	}
-	if code := int(C.cuda_launch_astrobwt(st.fnAstro, C.uint(count), C.uint(32),
+	if code := int(C.cuda_launch_astrobwt(st.fnAstro, C.uint(count), C.uint(256),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
 		C.uint(count), C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
 		return cudaErr("cuLaunchKernel astrobwt_hash", code)
@@ -1800,7 +1893,7 @@ func (st *cudaState) loadVerusModule() error {
 	return nil
 }
 
-func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, out []byte) error {
+func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, v23 bool, out []byte) error {
 	if len(blob) == 0 || len(blob) > 4096 {
 		return fmt.Errorf("verushash blob length %d out of range", len(blob))
 	}
@@ -1833,9 +1926,13 @@ func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, out
 	}
 	const block = 64
 	grid := (count + block - 1) / block
+	v23i := 0
+	if v23 {
+		v23i = 1
+	}
 	if code := int(C.cuda_launch_verushash(st.fnVerus, C.uint(grid), C.uint(block),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
-		C.uint(count), C.ulonglong(st.verusTEPtr), C.ulonglong(st.verusRCPtr),
+		C.uint(count), C.int(v23i), C.ulonglong(st.verusTEPtr), C.ulonglong(st.verusRCPtr),
 		C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
 		return cudaErr("cuLaunchKernel verushash_hash", code)
 	}
@@ -1858,7 +1955,8 @@ func gpuVerusBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool
 	if st == nil || st.verusFailed {
 		return false
 	}
-	if err := st.verusHashBatch(blob, count, nonceOffset, out); err != nil {
+	prepared, v23 := verusPrepareBlob(blob)
+	if err := st.verusHashBatch(prepared, count, nonceOffset, v23, out); err != nil {
 		st.verusFailed = true
 		st.verusErr = err
 		gpuVerusReadyOn.Store(false)
@@ -1886,13 +1984,19 @@ func yespowerScratchBytes(v yespowerVariant) uint64 {
 
 func yespowerBatchForMem(freeMiB uint64, v yespowerVariant) int {
 	perHash := yespowerScratchBytes(v)
-	for _, batch := range []int{1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
-		needMiB := (uint64(batch)*perHash + (1 << 20) - 1) >> 20
-		if freeMiB >= needMiB+1536 {
-			return batch
-		}
+	if perHash == 0 {
+		return 0
 	}
-	return 0
+	const marginMiB = uint64(1024)
+	if freeMiB <= marginMiB {
+		return 0
+	}
+	avail := (freeMiB - marginMiB) << 20
+	batch := avail / perHash
+	if batch > 4096 {
+		batch = 4096
+	}
+	return int(batch)
 }
 
 // gpuYespowerBatch returns the nonce count per GPU batch for a yespower or
@@ -2004,7 +2108,10 @@ func (st *cudaState) yespowerHashBatch(blob []byte, algo string, count int, nonc
 	if v.persFromInput {
 		persFromInput = 1
 	}
-	const block = 64
+	block := 32
+	if count < 480 {
+		block = 16
+	}
 	grid := (count + block - 1) / block
 	if code := int(C.cuda_launch_yespower(st.fnYespower, C.uint(grid), C.uint(block),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
@@ -2426,20 +2533,69 @@ func rxSlotStride(l3, progSize uint32) uint64 {
 // rxDatasetMiB is the full RandomX dataset size (2 GiB base plus 33554368 bytes).
 const rxDatasetMiB = 2081
 
-// rxBatchForMem picks the RandomX batch size that fits next to the full
-// dataset and a 768 MiB safety margin.
-func rxBatchForMem(freeMiB uint64, l3 uint64) int {
-	for _, batch := range []int{2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
-		scratchMiB := (uint64(batch)*l3 + (1 << 20) - 1) >> 20
-		if freeMiB >= rxDatasetMiB+scratchMiB+768 {
-			return batch
-		}
+// RandomX kernel launch geometry. Each thread keeps its 256-byte register file
+// in shared memory at a 264-byte stride, so a 32-thread block needs 8448 bytes
+// of dynamic shared memory.
+const (
+	rxBlockThreads   = 32
+	rxRegStride      = 264
+	rxSharedPerBlock = rxBlockThreads * rxRegStride
+	rxKernelRegs     = 128
+)
+
+// rxOccupancyBlocks estimates how many RandomX blocks fit on one SM from the
+// device limits. ptxas reports 128 registers and no static shared memory for
+// the kernel, so shared memory is normally the limiting factor.
+func rxOccupancyBlocks(sharedPerSM, regsPerSM, threadsPerSM, blocksPerSM int) int {
+	if sharedPerSM <= 0 || regsPerSM <= 0 || threadsPerSM <= 0 {
+		return 1
 	}
-	return 0
+	if blocksPerSM <= 0 {
+		blocksPerSM = 32
+	}
+	occ := sharedPerSM / rxSharedPerBlock
+	if v := regsPerSM / (rxKernelRegs * rxBlockThreads); v < occ {
+		occ = v
+	}
+	if v := threadsPerSM / rxBlockThreads; v < occ {
+		occ = v
+	}
+	if blocksPerSM < occ {
+		occ = blocksPerSM
+	}
+	if occ < 1 {
+		occ = 1
+	}
+	return occ
+}
+
+// rxBatchForMem picks the RandomX batch size that fits next to the full
+// dataset and a 480 MiB safety margin, capped by the number of threads the
+// kernel can keep resident on the GPU. The batch is rounded down to a multiple
+// of the 32-thread block so the worker's nonce reserve is filled completely.
+func rxBatchForMem(freeMiB uint64, slotStride uint64, residentCap int) int {
+	const marginMiB = 480
+	if slotStride == 0 || freeMiB <= rxDatasetMiB+marginMiB {
+		return 0
+	}
+	avail := (freeMiB - rxDatasetMiB - marginMiB) << 20
+	maxThreads := int(avail / slotStride)
+	if residentCap > 0 && maxThreads > residentCap {
+		maxThreads = residentCap
+	}
+	if maxThreads > gpuBatchCount {
+		maxThreads = gpuBatchCount
+	}
+	batch := maxThreads / rxBlockThreads * rxBlockThreads
+	if batch > gpuBatchCount {
+		batch = gpuBatchCount
+	}
+	return batch
 }
 
 // gpuRandomXBatch returns the nonce count per GPU batch for a RandomX
-// variant, sized so its scratchpads fit next to the 2 GiB dataset.
+// variant, sized so its scratchpads fit next to the 2 GiB dataset and all
+// threads stay resident.
 func gpuRandomXBatch(algo string) int {
 	if !gpuRandomXReadyOn.Load() {
 		return 0
@@ -2451,14 +2607,17 @@ func gpuRandomXBatch(algo string) int {
 	gpuMu.Lock()
 	st := gpuState
 	var freeMiB uint64
+	residentCap := 0
 	if st != nil {
 		freeMiB = st.freeMiB
+		residentCap = st.rxOccBlocks * st.smCount * rxBlockThreads
 	}
 	gpuMu.Unlock()
 	if st == nil {
 		return 0
 	}
-	return rxBatchForMem(freeMiB, cfg.ScratchpadL3)
+	slotStride := rxSlotStride(uint32(cfg.ScratchpadL3), uint32(cfg.ProgramSize))
+	return rxBatchForMem(freeMiB, slotStride, residentCap)
 }
 
 // rxGPUSupported reports whether cfg matches the fixed options compiled into
@@ -2499,6 +2658,10 @@ func (st *cudaState) loadRandomXModule() error {
 	var fn unsafe.Pointer
 	if code := int(C.cuda_module_function(module, cName, &fn)); code != 0 {
 		return fmt.Errorf("find kernel randomx_hash: %v", cudaErr("cuModuleGetFunction", code))
+	}
+	var occ C.int
+	if code := int(C.cuda_occupancy(fn, rxBlockThreads, rxSharedPerBlock, &occ)); code == 0 && occ > 0 {
+		st.rxOccBlocks = int(occ)
 	}
 	consts := rxBuildConsts()
 	var ptr C.ulonglong
@@ -2578,7 +2741,9 @@ func (st *cudaState) randomxHashBatch(blob []byte, algo string, seed []byte, cou
 	if len(seed) == 0 {
 		return errors.New("randomx requires a seed")
 	}
-	batch := rxBatchForMem(st.freeMiB, cfg.ScratchpadL3)
+	slotStride := rxSlotStride(uint32(cfg.ScratchpadL3), uint32(cfg.ProgramSize))
+	residentCap := st.rxOccBlocks * st.smCount * rxBlockThreads
+	batch := rxBatchForMem(st.freeMiB, slotStride, residentCap)
 	if count <= 0 || count > batch {
 		return fmt.Errorf("randomx batch %d out of range (max %d)", count, batch)
 	}
@@ -2593,7 +2758,6 @@ func (st *cudaState) randomxHashBatch(blob []byte, algo string, seed []byte, cou
 	if err := st.ensureRandomXDataset(algo, seed); err != nil {
 		return err
 	}
-	slotStride := rxSlotStride(uint32(cfg.ScratchpadL3), uint32(cfg.ProgramSize))
 	if err := st.ensureScratch(uint64(count) * slotStride); err != nil {
 		return err
 	}
@@ -2613,9 +2777,10 @@ func (st *cudaState) randomxHashBatch(blob []byte, algo string, seed []byte, cou
 	if algo == "rx/wow" {
 		wow = 1
 	}
-	const block = 128
+	const block = rxBlockThreads
 	grid := (count + block - 1) / block
 	if code := int(C.cuda_launch_randomx(st.fnRX, C.uint(grid), C.uint(block),
+		C.uint(rxSharedPerBlock),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
 		C.uint(count), C.ulonglong(st.rxDatasetPtr),
 		C.uint(cfg.ScratchpadL1), C.uint(cfg.ScratchpadL2), C.uint(cfg.ScratchpadL3),
