@@ -335,9 +335,9 @@ int cuda_launch_astrobwt(void *fn, unsigned int grid, unsigned int block,
 
 int cuda_launch_verushash(void *fn, unsigned int grid, unsigned int block,
                           u64 blob, u32 blobLen, int nonceOffset, u32 nonceBase,
-                          u32 count, u64 tables, u64 rc, u64 scratch, u64 out) {
+                          u32 count, int v23, u64 tables, u64 rc, u64 scratch, u64 out) {
 	cuda_ctx_set();
-	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count,
+	void *args[] = { &blob, &blobLen, &nonceOffset, &nonceBase, &count, &v23,
 	                 &tables, &rc, &scratch, &out };
 	return g_cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, args, NULL);
 }
@@ -1762,7 +1762,7 @@ func (st *cudaState) astroHashBatch(blob []byte, count int, nonceOffset int, out
 		nonceBase = binary.LittleEndian.Uint32(blob[nonceOffset:])
 		cOff = nonceOffset
 	}
-	if code := int(C.cuda_launch_astrobwt(st.fnAstro, C.uint(count), C.uint(32),
+	if code := int(C.cuda_launch_astrobwt(st.fnAstro, C.uint(count), C.uint(256),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
 		C.uint(count), C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
 		return cudaErr("cuLaunchKernel astrobwt_hash", code)
@@ -1893,7 +1893,7 @@ func (st *cudaState) loadVerusModule() error {
 	return nil
 }
 
-func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, out []byte) error {
+func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, v23 bool, out []byte) error {
 	if len(blob) == 0 || len(blob) > 4096 {
 		return fmt.Errorf("verushash blob length %d out of range", len(blob))
 	}
@@ -1926,9 +1926,13 @@ func (st *cudaState) verusHashBatch(blob []byte, count int, nonceOffset int, out
 	}
 	const block = 64
 	grid := (count + block - 1) / block
+	v23i := 0
+	if v23 {
+		v23i = 1
+	}
 	if code := int(C.cuda_launch_verushash(st.fnVerus, C.uint(grid), C.uint(block),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
-		C.uint(count), C.ulonglong(st.verusTEPtr), C.ulonglong(st.verusRCPtr),
+		C.uint(count), C.int(v23i), C.ulonglong(st.verusTEPtr), C.ulonglong(st.verusRCPtr),
 		C.ulonglong(st.cnScratch), C.ulonglong(st.outBufPtr))); code != 0 {
 		return cudaErr("cuLaunchKernel verushash_hash", code)
 	}
@@ -1951,7 +1955,8 @@ func gpuVerusBatchHash(blob []byte, count int, nonceOffset int, out []byte) bool
 	if st == nil || st.verusFailed {
 		return false
 	}
-	if err := st.verusHashBatch(blob, count, nonceOffset, out); err != nil {
+	prepared, v23 := verusPrepareBlob(blob)
+	if err := st.verusHashBatch(prepared, count, nonceOffset, v23, out); err != nil {
 		st.verusFailed = true
 		st.verusErr = err
 		gpuVerusReadyOn.Store(false)
@@ -1979,13 +1984,19 @@ func yespowerScratchBytes(v yespowerVariant) uint64 {
 
 func yespowerBatchForMem(freeMiB uint64, v yespowerVariant) int {
 	perHash := yespowerScratchBytes(v)
-	for _, batch := range []int{1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
-		needMiB := (uint64(batch)*perHash + (1 << 20) - 1) >> 20
-		if freeMiB >= needMiB+1536 {
-			return batch
-		}
+	if perHash == 0 {
+		return 0
 	}
-	return 0
+	const marginMiB = uint64(1024)
+	if freeMiB <= marginMiB {
+		return 0
+	}
+	avail := (freeMiB - marginMiB) << 20
+	batch := avail / perHash
+	if batch > 4096 {
+		batch = 4096
+	}
+	return int(batch)
 }
 
 // gpuYespowerBatch returns the nonce count per GPU batch for a yespower or
@@ -2097,7 +2108,10 @@ func (st *cudaState) yespowerHashBatch(blob []byte, algo string, count int, nonc
 	if v.persFromInput {
 		persFromInput = 1
 	}
-	const block = 64
+	block := 32
+	if count < 480 {
+		block = 16
+	}
 	grid := (count + block - 1) / block
 	if code := int(C.cuda_launch_yespower(st.fnYespower, C.uint(grid), C.uint(block),
 		C.ulonglong(st.cnBlobPtr), C.uint(len(blob)), C.int(cOff), C.uint(nonceBase),
@@ -2556,14 +2570,15 @@ func rxOccupancyBlocks(sharedPerSM, regsPerSM, threadsPerSM, blocksPerSM int) in
 }
 
 // rxBatchForMem picks the RandomX batch size that fits next to the full
-// dataset and a 768 MiB safety margin, capped by the number of threads the
-// kernel can keep resident on the GPU. Batches stay powers of two up to
-// gpuBatchCount so they divide the worker's nonce reserve block.
+// dataset and a 480 MiB safety margin, capped by the number of threads the
+// kernel can keep resident on the GPU. The batch is rounded down to a multiple
+// of the 32-thread block so the worker's nonce reserve is filled completely.
 func rxBatchForMem(freeMiB uint64, slotStride uint64, residentCap int) int {
-	if slotStride == 0 || freeMiB <= rxDatasetMiB+768 {
+	const marginMiB = 480
+	if slotStride == 0 || freeMiB <= rxDatasetMiB+marginMiB {
 		return 0
 	}
-	avail := (freeMiB - rxDatasetMiB - 768) << 20
+	avail := (freeMiB - rxDatasetMiB - marginMiB) << 20
 	maxThreads := int(avail / slotStride)
 	if residentCap > 0 && maxThreads > residentCap {
 		maxThreads = residentCap
@@ -2571,12 +2586,11 @@ func rxBatchForMem(freeMiB uint64, slotStride uint64, residentCap int) int {
 	if maxThreads > gpuBatchCount {
 		maxThreads = gpuBatchCount
 	}
-	for _, batch := range []int{8192, 4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
-		if batch <= maxThreads {
-			return batch
-		}
+	batch := maxThreads / rxBlockThreads * rxBlockThreads
+	if batch > gpuBatchCount {
+		batch = gpuBatchCount
 	}
-	return 0
+	return batch
 }
 
 // gpuRandomXBatch returns the nonce count per GPU batch for a RandomX
