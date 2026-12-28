@@ -2565,14 +2565,15 @@ func rxOccupancyBlocks(sharedPerSM, regsPerSM, threadsPerSM, blocksPerSM int) in
 }
 
 // rxBatchForMem picks the RandomX batch size that fits next to the full
-// dataset and a 768 MiB safety margin, capped by the number of threads the
-// kernel can keep resident on the GPU. Batches stay powers of two up to
-// gpuBatchCount so they divide the worker's nonce reserve block.
+// dataset and a 480 MiB safety margin, capped by the number of threads the
+// kernel can keep resident on the GPU. The batch is rounded down to a multiple
+// of the 32-thread block so the worker's nonce reserve is filled completely.
 func rxBatchForMem(freeMiB uint64, slotStride uint64, residentCap int) int {
-	if slotStride == 0 || freeMiB <= rxDatasetMiB+768 {
+	const marginMiB = 480
+	if slotStride == 0 || freeMiB <= rxDatasetMiB+marginMiB {
 		return 0
 	}
-	avail := (freeMiB - rxDatasetMiB - 768) << 20
+	avail := (freeMiB - rxDatasetMiB - marginMiB) << 20
 	maxThreads := int(avail / slotStride)
 	if residentCap > 0 && maxThreads > residentCap {
 		maxThreads = residentCap
@@ -2580,12 +2581,11 @@ func rxBatchForMem(freeMiB uint64, slotStride uint64, residentCap int) int {
 	if maxThreads > gpuBatchCount {
 		maxThreads = gpuBatchCount
 	}
-	for _, batch := range []int{8192, 4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1} {
-		if batch <= maxThreads {
-			return batch
-		}
+	batch := maxThreads / rxBlockThreads * rxBlockThreads
+	if batch > gpuBatchCount {
+		batch = gpuBatchCount
 	}
-	return 0
+	return batch
 }
 
 // gpuRandomXBatch returns the nonce count per GPU batch for a RandomX

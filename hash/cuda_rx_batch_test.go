@@ -39,9 +39,9 @@ func TestRxBatchForMem(t *testing.T) {
 		l3   uint64
 		want int
 	}{
-		{"rx/arq", l3Arq, 4096},
-		{"rx/wow", l3WOW, 4096},
-		{"rx/0", l3V1, 2048},
+		{"rx/arq", l3Arq, 5280},
+		{"rx/wow", l3WOW, 4608},
+		{"rx/0", l3V1, 2304},
 	}
 	for _, c := range cases {
 		if got := rxBatchForMem(free, stride(c.l3), resident); got != c.want {
@@ -52,11 +52,11 @@ func TestRxBatchForMem(t *testing.T) {
 	if got := rxBatchForMem(free, stride(l3Arq), 0); got != 8192 {
 		t.Fatalf("rx/arq uncapped batch = %d, want 8192", got)
 	}
-	if got := rxBatchForMem(rxDatasetMiB+768, stride(l3V1), resident); got != 0 {
+	if got := rxBatchForMem(rxDatasetMiB+480, stride(l3V1), resident); got != 0 {
 		t.Fatalf("exact-margin batch = %d, want 0", got)
 	}
-	if got := rxBatchForMem(5200, stride(l3V1), resident); got != 1024 {
-		t.Fatalf("rx/0 5200 MiB batch = %d, want 1024", got)
+	if got := rxBatchForMem(5200, stride(l3V1), resident); got != 1312 {
+		t.Fatalf("rx/0 5200 MiB batch = %d, want 1312", got)
 	}
 	if got := rxBatchForMem(free, 0, resident); got != 0 {
 		t.Fatalf("zero-stride batch = %d, want 0", got)
